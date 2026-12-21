@@ -56,6 +56,9 @@
   .suggest .empty { padding: 10px 12px; color: var(--muted); font-size: 13px; }
   .notice { background: #eef5ff; border: 1px solid #c9dcf5; color: #0b4f8a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; }
+  .warn { color: #a15c00; background: #fff4e0; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+  .form label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; margin-top: 6px; }
+  .form label.check > input { width: auto; margin: 0; }
 
   .topbar { position: sticky; top: 0; z-index: 5; background: var(--g); color: #fff; display: flex; align-items: center; gap: 12px; padding: 6px 12px; flex-wrap: wrap; }
   .brand { font-weight: bold; font-size: 17px; }
@@ -214,6 +217,7 @@
         <button id="btnIssue">発行する</button>
         <button id="btnPrint">印刷</button>
         <button id="btnPdf">PDF保存</button>
+        <button id="btnMail">メール送信</button>
         <button id="btnCopy">コピーして新規</button>
         <select id="btnStatus" title="状況を変更"><option value="">状況を変更…</option></select>
         <button class="danger" id="btnDelete">削除</button>
@@ -705,6 +709,7 @@
     var saved = !!inv['請求番号'];
     $('btnPrint').disabled = !saved;
     $('btnPdf').disabled = !saved;
+    $('btnMail').disabled = !saved || inv['状況'] === '取消';
     $('btnCopy').disabled = !saved;
     $('btnStatus').disabled = !saved;
     $('btnStatus').value = '';
@@ -1046,6 +1051,38 @@
         m.cancel.textContent = '閉じる';
       });
   });
+  $('btnMail').addEventListener('click', function () {
+    var no;
+    ensureSaved().then(function (inv) { no = inv['請求番号']; return run('apiMailDraft', no); })
+      .then(function (d) {
+        var draft = d['status'] === '入力中';
+        var m = openModal('請求書をメールで送信（' + no + '）',
+          '<p class="muted">送信元：' + esc(d.sender) + '　／　PDF（請求書_' + esc(no) + '）を添付します。</p>' +
+          (d.sentAt ? '<p class="warn">この請求書は ' + esc(d.sentAt) + ' に送信済みです（' + esc(d.sentTo) + '）。</p>' : '') +
+          '<label>宛先 <span class="muted">（複数はカンマ区切り）</span><input type="text" id="mTo" inputmode="email" autocomplete="off" value="' + esc(d.to) + '"></label>' +
+          '<label>CC<input type="text" id="mCc" inputmode="email" autocomplete="off" value="' + esc(d.cc) + '"></label>' +
+          '<label>BCC<input type="text" id="mBcc" inputmode="email" autocomplete="off"></label>' +
+          '<label>件名<input type="text" id="mSubject" value="' + esc(d.subject) + '"></label>' +
+          '<label>本文<textarea id="mBody" rows="12">' + esc(d.body) + '</textarea></label>' +
+          (draft ? '<label class="check"><input type="checkbox" id="mIssue" checked> 送信したら「発行済み」にする</label>' : ''),
+          function () {
+            var to = $('mTo').value.trim();
+            if (!to) { toast('宛先を入力してください', true); return; }
+            if (!confirm(to + ' に請求書 ' + no + ' を送信します。よろしいですか？')) return;
+            run('apiSendMail', no, {
+              to: to, cc: $('mCc').value, bcc: $('mBcc').value,
+              subject: $('mSubject').value, body: $('mBody').value,
+              issue: draft && $('mIssue').checked
+            }).then(function (r) {
+              closeModal();
+              S.current = r.invoice; S.dirty = false; renderEditor();
+              toast('メールを送信しました（' + r.to + '）');
+            });
+          });
+        m.ok.textContent = '送信';
+        if (!d.to) setTimeout(function () { $('mTo').focus(); }, 50);
+      });
+  });
   $('btnCopy').addEventListener('click', function () {
     if (S.dirty && !confirm('保存していない変更は破棄されます。続けますか？')) return;
     run('apiCopyInvoice', S.current['請求番号']).then(function (inv) {
@@ -1069,7 +1106,7 @@
         ['顧客コード', 'text', '空欄なら自動採番'], ['顧客名', 'text', '例：株式会社○○'], ['敬称', 'select', ['御中', '様', '殿']],
         ['既定件名', 'text', '請求書の件名に自動で入る（例：飛鳥Ⅲホテル部）'],
         ['郵便番号', 'text'], ['住所1', 'text'], ['住所2', 'text'], ['部署', 'text'], ['担当者', 'text'],
-        ['電話', 'tel'], ['FAX', 'tel'], ['メール', 'email'], ['締日', 'text', '例：末日／20日'],
+        ['電話', 'tel'], ['FAX', 'tel'], ['メール', 'text', '請求書の送信先（複数はカンマ区切り）'], ['締日', 'text', '例：末日／20日'],
         ['支払条件', 'text', '例：翌月末払い'], ['備考', 'text'], ['有効', 'select', ['有効', '無効']]
       ],
       line: function (c) {
@@ -1211,9 +1248,9 @@
     run('apiGetSettings').then(function (rows) {
       settingsRows = rows;
       $('settingsForm').innerHTML = rows.map(function (r, i) {
-        var long = r['項目'] === '振込先' || r['項目'] === '振込案内文';
+        var long = r['項目'] === '振込先' || r['項目'] === '振込案内文' || r['項目'] === 'メール本文';
         return '<label>' + esc(r['項目']) + (r['説明'] ? ' <span class="muted">（' + esc(r['説明']) + '）</span>' : '') +
-          (long ? '<textarea data-i="' + i + '" rows="2">' + esc(r['値']) + '</textarea>'
+          (long ? '<textarea data-i="' + i + '" rows="' + (r['項目'] === 'メール本文' ? 8 : 2) + '">' + esc(String(r['値']).replace(/\\n/g, '\n')) + '</textarea>'
                 : '<input data-i="' + i + '" value="' + esc(r['値']) + '">') + '</label>';
       }).join('');
     });

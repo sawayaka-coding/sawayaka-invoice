@@ -39,7 +39,7 @@ var SHEETS = {
   invoices: {
     name: '請求書',
     key: '請求番号',
-    headers: ['請求番号', '請求日', '顧客コード', '顧客名', '敬称', '件名', '支払期限', '状況', '税抜合計', '消費税', '請求金額', '備考', 'コピー元', 'PDFファイルID', '作成日時', '更新日時', '更新者']
+    headers: ['請求番号', '請求日', '顧客コード', '顧客名', '敬称', '件名', '支払期限', '状況', '税抜合計', '消費税', '請求金額', '備考', 'コピー元', 'PDFファイルID', '作成日時', '更新日時', '更新者', '送信日時', '送信先']
   },
   lines: {
     name: '請求明細',
@@ -64,7 +64,13 @@ var DEFAULT_SETTINGS = [
   ['請求番号接頭辞', '', '請求番号の先頭につける文字（通常は空欄）'],
   ['支払期限日数', '', '空欄なら支払期限を入れない。数字なら請求日からの日数、「翌月末」も可'],
   ['請求書タイトル', '請求書', ''],
-  ['挨拶文', '下記の通りご請求申し上げます', '']
+  ['挨拶文', '下記の通りご請求申し上げます', ''],
+  ['メール送信元', '', '送信元アドレス。空欄なら setup したGmailから送信。別アドレスはGmailの「他のメールアドレスを追加」で登録が必要'],
+  ['メール送信者名', '', 'メールの差出人に表示する名前（空欄なら会社名）'],
+  ['メール返信先', '', '返信を受け取るアドレス（空欄なら送信したGmail）'],
+  ['メールCC', '', '控えとして毎回CCに入れるアドレス（複数はカンマ区切り）'],
+  ['メール件名', '【{会社名}】請求書送付のご案内（請求番号 {請求番号}）', '使える差し込み：{顧客名}{件名}{請求番号}{請求日}{請求金額}{支払期限}{会社名}{担当者}'],
+  ['メール本文', '{顧客名}\n{担当者}様\n\nいつもお世話になっております。{会社名}です。\n{件名}の請求書（請求番号 {請求番号}）をお送りいたします。\n添付のPDFをご確認くださいますようお願い申し上げます。\n\nご請求金額：{請求金額}円（税込）\n{支払期限文}\n今後ともよろしくお願い申し上げます。\n\n{会社名}', '差し込みは件名と同じ。{担当者}が空欄の行は自動で省きます']
 ];
 
 // ===== Web画面 =====
@@ -275,6 +281,8 @@ var API_ = {
   copyInvoice: function (no) { return apiCopyInvoice_(no); },
   deleteInvoice: function (no) { return apiDeleteInvoice_(no); },
   makePdf: function (no) { return apiMakePdf_(no); },
+  mailDraft: function (no) { return apiMailDraft_(no); },
+  sendMail: function (no, m) { return apiSendMail_(no, m); },
   calcDueDate: function (d) { return apiCalcDueDate_(d); },
   printHtml: function (no) { return apiPrintHtml_(no); },
   exportLines: function (f) { return apiExportLines_(f); }
@@ -400,7 +408,16 @@ function getSettingsMap_() {
 }
 
 function apiGetSettings_() {
+  ensureSettings_();
   return readAll_(SHEETS.settings);
+}
+
+/** 自社情報に新しく増えた項目（メール設定など）を追加する。入力済みの値は変えない */
+function ensureSettings_() {
+  var st = sheet_(SHEETS.settings);
+  var have = st.getLastRow() > 1 ? st.getRange(2, 1, st.getLastRow() - 1, 1).getValues().map(function (r) { return r[0]; }) : [];
+  var add = DEFAULT_SETTINGS.filter(function (r) { return have.indexOf(r[0]) < 0; });
+  if (add.length) st.getRange(st.getLastRow() + 1, 1, add.length, 3).setValues(add);
 }
 
 function apiSaveSettings_(rows) {
@@ -556,7 +573,9 @@ function apiSaveInvoice_(inv) {
       'PDFファイルID': old ? old['PDFファイルID'] : '',
       '作成日時': old ? old['作成日時'] : now,
       '更新日時': now,
-      '更新者': userLabel_()
+      '更新者': userLabel_(),
+      '送信日時': old ? old['送信日時'] : '',
+      '送信先': old ? old['送信先'] : ''
     };
     upsert_(SHEETS.invoices, rec);
     writeLines_(rec['請求番号'], calc.lines);
@@ -728,6 +747,16 @@ function buildPrintData_(no) {
 
 /** PDFを作成して Drive の「さわやか請求書PDF」フォルダに保存し、URLを返す */
 function apiMakePdf_(no) {
+  var r = createPdf_(no);
+  return {
+    url: r.file.getUrl(),
+    name: r.name,
+    download: 'https://drive.google.com/uc?export=download&id=' + r.file.getId(),
+    base64: Utilities.base64Encode(r.blob.getBytes())
+  };
+}
+
+function createPdf_(no) {
   var t = HtmlService.createTemplateFromFile('Print');
   t.data = buildPrintData_(no);
   t.autoPrint = false;
@@ -750,12 +779,124 @@ function apiMakePdf_(no) {
     var r = findRow_(sh, head.indexOf('請求番号'), no);
     if (r > 0) sh.getRange(r, head.indexOf('PDFファイルID') + 1).setValue(file.getId());
   });
-  return {
-    url: file.getUrl(),
-    name: name,
-    download: 'https://drive.google.com/uc?export=download&id=' + file.getId(),
-    base64: Utilities.base64Encode(blob.getBytes())
+  return { file: file, blob: blob, name: name };
+}
+
+// ===== メール送信 =====
+var MAIL_DEFAULTS_ = {};
+DEFAULT_SETTINGS.forEach(function (r) { MAIL_DEFAULTS_[r[0]] = r[1]; });
+
+function fillTemplate_(tpl, vars) {
+  var text = String(tpl || '').replace(/\\n/g, '\n');
+  return text.split('\n')
+    .filter(function (line) {
+      // 差し込む値が空になる行（例：担当者が未登録の「{担当者}様」）は省く
+      var keys = line.match(/\{[^{}]+\}/g);
+      if (!keys) return true;
+      var stripped = line.replace(/\{[^{}]+\}/g, '').replace(/[\s様殿御中]/g, '');
+      var allEmpty = keys.every(function (k) { return !vars[k.slice(1, -1)]; });
+      return !(allEmpty && stripped === '');
+    })
+    .map(function (line) {
+      return line.replace(/\{([^{}]+)\}/g, function (m, k) { return vars[k] !== undefined ? vars[k] : m; });
+    }).join('\n');
+}
+
+function yen_(n) { return String(Math.round(toNum_(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+function jpDate_(s) {
+  var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? m[1] + '年' + Number(m[2]) + '月' + Number(m[3]) + '日' : String(s || '');
+}
+
+/** 送信画面の初期値（宛先・件名・本文）を作る */
+function apiMailDraft_(no) {
+  ensureSettings_();
+  var inv = apiGetInvoice_(no);
+  var s = getSettingsMap_();
+  var cust = readAll_(SHEETS.customers).filter(function (c) { return c['顧客コード'] === inv['顧客コード']; })[0] || {};
+  var custName = (inv['顧客名'] || cust['顧客名'] || '') + (cust['部署'] ? '\n' + cust['部署'] : '');
+  var vars = {
+    '顧客名': custName + ' ' + (inv['敬称'] || '御中'),
+    '件名': inv['件名'] || '',
+    '請求番号': inv['請求番号'],
+    '請求日': jpDate_(inv['請求日']),
+    '請求金額': yen_(inv['請求金額']),
+    '支払期限': jpDate_(inv['支払期限']),
+    '支払期限文': inv['支払期限'] ? 'お支払期限：' + jpDate_(inv['支払期限']) + '\n' : '',
+    '会社名': s['会社名'] || '',
+    '担当者': cust['担当者'] || ''
   };
+  var subj = s['メール件名'] || MAIL_DEFAULTS_['メール件名'];
+  var body = s['メール本文'] || MAIL_DEFAULTS_['メール本文'];
+  return {
+    to: String(cust['メール'] || '').trim(),
+    cc: String(s['メールCC'] || '').trim(),
+    subject: fillTemplate_(subj, vars).replace(/\n/g, ' '),
+    body: fillTemplate_(body, vars).replace(/\n{3,}/g, '\n\n'),
+    status: inv['状況'],
+    sentAt: inv['送信日時'] || '',
+    sentTo: inv['送信先'] || '',
+    sender: mailFrom_(s, false)
+  };
+}
+
+function cleanAddrs_(s) {
+  var list = String(s || '').split(/[,、，;；\s]+/).map(function (x) { return x.trim(); }).filter(String);
+  list.forEach(function (a) {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a)) throw new Error('メールアドレスの形が正しくありません：' + a);
+  });
+  return list.join(',');
+}
+
+/** 送信元アドレスを決める。check=true なら Gmail に送信元として登録済みか確かめる */
+function mailFrom_(s, check) {
+  var me = Session.getEffectiveUser().getEmail();
+  var from = String(s['メール送信元'] || '').trim();
+  if (!from || from.toLowerCase() === String(me).toLowerCase()) return me;
+  if (check) {
+    var ok = GmailApp.getAliases().some(function (a) { return a.toLowerCase() === from.toLowerCase(); });
+    if (!ok) {
+      throw new Error('送信元 ' + from + ' が ' + me + ' のGmailに登録されていません。Gmailの「設定」→「アカウントとインポート」→「名前」の「他のメールアドレスを追加」で登録してください（確認が済むまでは送信できません）。');
+    }
+  }
+  return from;
+}
+
+/** 請求書PDFを作ってメールで送る。m: { to, cc, bcc, subject, body, issue } */
+function apiSendMail_(no, m) {
+  m = m || {};
+  var to = cleanAddrs_(m.to);
+  if (!to) throw new Error('宛先を入力してください。');
+  var cc = cleanAddrs_(m.cc), bcc = cleanAddrs_(m.bcc);
+  var subject = String(m.subject || '').trim();
+  if (!subject) throw new Error('件名を入力してください。');
+  var inv = apiGetInvoice_(no);
+  if (inv['状況'] === STATUS.CANCELED) throw new Error('取消の請求書は送信できません。');
+
+  var s = getSettingsMap_();
+  var from = mailFrom_(s, true);
+  var pdf = createPdf_(no);
+  var opt = { attachments: [pdf.blob], name: s['メール送信者名'] || s['会社名'] || APP_NAME };
+  if (from !== Session.getEffectiveUser().getEmail()) opt.from = from;
+  if (cc) opt.cc = cc;
+  if (bcc) opt.bcc = bcc;
+  if (String(s['メール返信先'] || '').trim()) opt.replyTo = cleanAddrs_(s['メール返信先']);
+  GmailApp.sendEmail(to, subject, String(m.body || ''), opt);
+  if (m.issue && inv['状況'] === STATUS.DRAFT) apiSetStatus_(no, STATUS.ISSUED);
+
+  var now = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+  withLock_(function () {
+    ensureSheet_(getSs_(), SHEETS.invoices);
+    var sh = sheet_(SHEETS.invoices);
+    var head = headers_(sh);
+    var r = findRow_(sh, head.indexOf('請求番号'), no);
+    if (r > 0) {
+      sh.getRange(r, head.indexOf('送信日時') + 1).setValue(now);
+      sh.getRange(r, head.indexOf('送信先') + 1).setValue(to + (cc ? '（CC ' + cc + '）' : ''));
+    }
+  });
+  return { invoice: apiGetInvoice_(no), sentAt: now, to: to, from: from };
 }
 
 /**
