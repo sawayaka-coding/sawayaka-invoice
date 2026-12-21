@@ -19,7 +19,7 @@
   .chips .cnt { display: inline-block; margin-left: 4px; font-size: 12px; opacity: .8; }
   /* 請求書一覧：PCは1件1行の表、スマホは2段 */
   #invList { display: block; background: #fff; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .inv-row { display: grid; grid-template-columns: 80px 100px minmax(200px, 2.2fr) minmax(120px, 1.2fr) 90px 110px; gap: 10px; align-items: center;
+  .inv-row { display: grid; grid-template-columns: 72px 96px minmax(0, 2.2fr) minmax(0, 1.2fr) 84px 100px; gap: 10px; align-items: center;
              padding: 10px 12px; border-top: 1px solid var(--line); cursor: pointer; }
   .inv-row:first-child { border-top: 0; }
   .inv-row:not(.inv-head):hover { background: #f3f9f4; }
@@ -28,6 +28,9 @@
   .inv-head .sortable:hover { color: var(--g); }
   .inv-row .c-amt { text-align: right; font-weight: bold; }
   .inv-row .c-cust, .inv-row .c-subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 1000px) {
+    .inv-row .c-cust, .inv-row .c-subj { white-space: normal; }
+  }
   @media (max-width: 700px) {
     .inv-head { display: none; }
     .inv-row { grid-template-columns: auto 1fr auto; gap: 2px 10px; }
@@ -89,14 +92,14 @@
   .line .f-ops { grid-column: span 2; display: flex; gap: 4px; justify-content: flex-end; }
   .line input, .line select { min-height: 38px; padding: 6px 8px; }
   .line input.num { text-align: right; }
-  .line .reg { font-size: 12px; color: #a15c00; border-color: #f2d29b; background: #fff8ec; }
+  .line .reg { padding: 4px 6px; font-size: 11px; color: #a15c00; border-color: #f2d29b; background: #fff8ec; }
   .line .lbl { display: none; }
-  @media (min-width: 900px) {
-    .line { grid-template-columns: minmax(220px,3fr) 80px 100px 76px 110px minmax(100px,1.2fr) 140px; align-items: center; }
+  @media (min-width: 800px) {
+    .line { grid-template-columns: minmax(160px,3fr) 72px 96px 72px 100px minmax(90px,1.2fr) 120px; align-items: center; }
     .line > * { grid-column: auto !important; }
     .lines-head { display: grid !important; }
   }
-  .lines-head { display: none; grid-template-columns: minmax(220px,3fr) 80px 100px 76px 110px minmax(100px,1.2fr) 140px; gap: 6px; font-size: 12px; color: var(--muted); padding: 0 9px 4px; }
+  .lines-head { display: none; grid-template-columns: minmax(160px,3fr) 72px 96px 72px 100px minmax(90px,1.2fr) 120px; gap: 6px; font-size: 12px; color: var(--muted); padding: 0 9px 4px; }
 
   .row-actions { margin: 4px 0 12px; }
   .totals { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
