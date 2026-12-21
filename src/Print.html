@@ -16,18 +16,6 @@
     var p = String(s).split('-');
     return p.length === 3 ? Number(p[1]) + '/' + Number(p[2]) : s;
   }
-  // 表紙用：品名ごとの集計
-  var summary = [], idx = {};
-  d.lines.forEach(function (l) {
-    var k = l['品名'] + '|' + l['規格'] + '|' + l['単価'] + '|' + l['税率'];
-    if (!(k in idx)) {
-      idx[k] = summary.length;
-      summary.push({ name: l['品名'], spec: l['規格'], unit: l['単位'], price: l['単価'], rate: l['税率'], qty: 0, amount: 0 });
-    }
-    var s = summary[idx[k]];
-    s.qty += Number(l['数量']) || 0;
-    s.amount += Number(l['金額']) || 0;
-  });
   var hasReduced = calc.breakdown.some(function (b) { return b.rate === 8; });
   var title = co['請求書タイトル'] || '御請求書';
   var canceled = inv['状況'] === '取消';
@@ -112,24 +100,11 @@
     <tr><td class="k">ご請求金額</td><td>¥<?= yen(calc.total) ?> -<span style="font-size:9pt;font-weight:normal">（税込）</span></td></tr>
   </table>
 
-  <table class="grid">
-    <tr><th>品名</th><th style="width:16%">規格</th><th style="width:10%">数量</th><th style="width:7%">単位</th><th style="width:12%">単価</th><th style="width:15%">金額</th></tr>
-    <? summary.forEach(function (s) { ?>
-    <tr>
-      <td><?= s.name ?><?= (hasReduced && s.rate === 8) ? ' ※' : '' ?></td>
-      <td><?= s.spec ?></td>
-      <td class="num"><?= s.qty ? yen(s.qty) : '' ?></td>
-      <td class="c"><?= s.unit ?></td>
-      <td class="num"><?= s.price === '' ? '' : yen(s.price) ?></td>
-      <td class="num"><?= yen(s.amount) ?></td>
-    </tr>
-    <? }); ?>
-  </table>
 
   <table style="margin-top:3mm">
     <tr>
       <td style="width:45%;vertical-align:top" class="small">
-        <? if (hasReduced) { ?>※は軽減税率（8%）対象<? } ?>
+        <? if (hasReduced) { ?>※明細の※印は軽減税率（8%）対象<? } ?>
       </td>
       <td>
         <table class="sum">
