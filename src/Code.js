@@ -81,6 +81,7 @@ function doGet(e) {
     t.data = buildPrintData_(params.id);
     t.autoPrint = params.autoprint === '1';
     t.forPdf = false;
+    t.standalone = false;
     t.appUrl = ScriptApp.getService().getUrl();
     return t.evaluate()
       .setTitle('請求書 ' + params.id)
@@ -274,7 +275,8 @@ var API_ = {
   copyInvoice: function (no) { return apiCopyInvoice_(no); },
   deleteInvoice: function (no) { return apiDeleteInvoice_(no); },
   makePdf: function (no) { return apiMakePdf_(no); },
-  calcDueDate: function (d) { return apiCalcDueDate_(d); }
+  calcDueDate: function (d) { return apiCalcDueDate_(d); },
+  printHtml: function (no) { return apiPrintHtml_(no); }
 };
 
 /** 画面からの呼び出し口：api(トークン, 処理名, 引数の配列) */
@@ -283,6 +285,27 @@ function api(token, name, args) {
   var fn = API_[name];
   if (!fn) throw new Error('不明な処理: ' + name);
   return fn.apply(null, args || []);
+}
+
+/**
+ * GitHub Pages など外部に置いた画面からの呼び出し口（POST、本文はJSON文字列）
+ * { action: 'login', password } / { action: 'logout', token } / { action: 'api', token, name, args }
+ * 返り値： { ok: true, result } または { ok: false, error }
+ */
+function doPost(e) {
+  var out;
+  try {
+    var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var result;
+    if (req.action === 'login') result = login(req.password);
+    else if (req.action === 'logout') result = logout(req.token);
+    else if (req.action === 'api') result = api(req.token, req.name, req.args);
+    else throw new Error('不明な要求です。');
+    out = { ok: true, result: result };
+  } catch (err) {
+    out = { ok: false, error: (err && err.message) || String(err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
 function userLabel_() {
@@ -708,6 +731,7 @@ function apiMakePdf_(no) {
   t.data = buildPrintData_(no);
   t.autoPrint = false;
   t.forPdf = true;
+  t.standalone = false;
   t.appUrl = '';
   var html = t.evaluate().getContent();
   var d = t.data;
@@ -725,7 +749,23 @@ function apiMakePdf_(no) {
     var r = findRow_(sh, head.indexOf('請求番号'), no);
     if (r > 0) sh.getRange(r, head.indexOf('PDFファイルID') + 1).setValue(file.getId());
   });
-  return { url: file.getUrl(), name: name, download: 'https://drive.google.com/uc?export=download&id=' + file.getId() };
+  return {
+    url: file.getUrl(),
+    name: name,
+    download: 'https://drive.google.com/uc?export=download&id=' + file.getId(),
+    base64: Utilities.base64Encode(blob.getBytes())
+  };
+}
+
+/** 印刷用のHTML（画面側で新しいタブに表示して印刷する） */
+function apiPrintHtml_(no) {
+  var t = HtmlService.createTemplateFromFile('Print');
+  t.data = buildPrintData_(no);
+  t.autoPrint = true;
+  t.forPdf = false;
+  t.standalone = true;
+  t.appUrl = '';
+  return t.evaluate().getContent();
 }
 
 // ===== Excelからの取り込み補助 =====

@@ -60,7 +60,11 @@
 <? if (!forPdf) { ?>
 <div class="toolbar">
   <button onclick="window.print()">印刷 / PDF保存</button>
+  <? if (standalone) { ?>
+  <button onclick="window.close()">閉じる</button>
+  <? } else { ?>
   <a href="<?= appUrl ?>" target="_top"><button>一覧に戻る</button></a>
+  <? } ?>
 </div>
 <div class="spacer"></div>
 <? } ?>

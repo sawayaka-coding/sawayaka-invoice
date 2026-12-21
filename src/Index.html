@@ -46,6 +46,7 @@
     .inv-row .c-amt { grid-column: 3; grid-row: 2; }
     .inv-row .c-subj { grid-column: 1 / 4; grid-row: 3; color: var(--muted); font-size: 13px; }
   }
+  a.btnlink { display: inline-block; padding: 10px 16px; background: var(--g); color: #fff; border-radius: 6px; text-decoration: none; }
   .notice { background: #eef5ff; border: 1px solid #c9dcf5; color: #0b4f8a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; }
 
@@ -282,6 +283,37 @@
   var S = { boot: null, customers: [], items: [], invoices: [], current: null, dirty: false };
   var $ = function (id) { return document.getElementById(id); };
 
+  // ===== サーバーとのやりとり =====
+  // GitHub Pages 版では config.js の SAWAYAKA_API_URL（Apps ScriptのURL）に fetch で送る。
+  // Apps Script の画面として開いたときは google.script.run を使う。
+  var API_URL = window.SAWAYAKA_API_URL || '';
+  function post(body) {
+    return fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // 事前確認(CORS)を起こさない形式
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      if (!r.ok) throw new Error('サーバーに接続できませんでした（' + r.status + '）');
+      return r.json();
+    }, function () {
+      throw new Error('サーバーに接続できませんでした。通信状態を確認してください。');
+    }).then(function (j) {
+      if (!j.ok) throw new Error(j.error);
+      return j.result;
+    });
+  }
+  function gas(fn, args) {
+    return new Promise(function (resolve, reject) {
+      var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+      r[fn].apply(r, args);
+    });
+  }
+  function rpcLogin(pw) { return API_URL ? post({ action: 'login', password: pw }) : gas('login', [pw]); }
+  function rpcLogout(t) { return API_URL ? post({ action: 'logout', token: t }) : gas('logout', [t]); }
+  function rpcApi(name, args) {
+    return API_URL ? post({ action: 'api', token: token, name: name, args: args }) : gas('api', [token, name, args]);
+  }
+
   // ===== ログイン =====
   var TOKEN_KEY = 'sawayaka_invoice_token';
   var token = '';
@@ -301,8 +333,8 @@
     e.preventDefault();
     var pw = $('loginPw').value;
     $('loginMsg').textContent = '確認中…';
-    google.script.run
-      .withSuccessHandler(function (t) {
+    rpcLogin(pw)
+      .then(function (t) {
         token = t;
         try { localStorage.setItem(TOKEN_KEY, t); } catch (err) { /* 保存できない端末ではこの画面を開いている間だけ有効 */ }
         $('loginPw').value = '';
@@ -310,15 +342,14 @@
         var w = loginWaiters; loginWaiters = [];
         w.forEach(function (f) { f(); });
       })
-      .withFailureHandler(function (err) { $('loginMsg').textContent = (err && err.message) || String(err); })
-      .login(pw);
+      .catch(function (err) { $('loginMsg').textContent = (err && err.message) || String(err); });
   });
   $('btnLogout').addEventListener('click', function () {
     if (!confirm('ログアウトしますか？')) return;
     var t = token;
     token = '';
     try { localStorage.removeItem(TOKEN_KEY); } catch (err) { /* 無視 */ }
-    google.script.run.logout(t);
+    rpcLogout(t).catch(function () { /* 無視 */ });
     showLogin('ログアウトしました。');
   });
 
@@ -328,9 +359,7 @@
     var name = fn.replace(/^api/, '');
     name = name.charAt(0).toLowerCase() + name.slice(1);
     function once() {
-      return new Promise(function (resolve, reject) {
-        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).api(token, name, args);
-      });
+      return rpcApi(name, args);
     }
     return once().catch(function (err) {
       if (err && String(err.message).indexOf('LOGIN_REQUIRED') >= 0) {
@@ -815,18 +844,32 @@
   }
   $('btnPrint').addEventListener('click', function () {
     var w = window.open('', '_blank');
+    if (w) w.document.write('<p style="font-family:sans-serif;padding:24px">印刷用の画面を作っています…</p>');
     ensureSaved().then(function (inv) {
+      if (API_URL) {
+        return call('printHtml', inv['請求番号']).then(function (html) {
+          if (!w) { toast('ポップアップがブロックされました。ブラウザの設定で許可してください。', true); return; }
+          w.document.open(); w.document.write(html); w.document.close();
+        });
+      }
       var url = APP_URL + '?view=print&autoprint=1&id=' + encodeURIComponent(inv['請求番号']) + '&t=' + encodeURIComponent(token);
       if (w) w.location.href = url; else window.open(url, '_blank');
-    }).catch(function () { if (w) w.close(); });
+    }).catch(function (err) { if (w) w.close(); if (err) toast((err && err.message) || String(err), true); });
   });
   $('btnPdf').addEventListener('click', function () {
     ensureSaved().then(function (inv) { return run('apiMakePdf', inv['請求番号']); })
       .then(function (r) {
         toast('PDFをGoogleドライブに保存しました');
-        var m = openModal('PDFを保存しました', '<p>' + esc(r.name) + '</p>' +
-          '<p><a href="' + esc(r.url) + '" target="_blank">PDFを開く</a>　｜　<a href="' + esc(r.download) + '" target="_blank">ダウンロード</a></p>' +
-          '<p class="muted">Googleドライブの「さわやか請求書PDF」フォルダにも保存されています。</p>', null);
+        var link = '';
+        if (r.base64) {
+          var bin = atob(r.base64), bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          var url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+          link = '<p><a class="btnlink" href="' + url + '" download="' + esc(r.name) + '" target="_blank">PDFをこの端末に保存／表示</a></p>';
+        }
+        var m = openModal('PDFを作成しました', '<p>' + esc(r.name) + '</p>' + link +
+          '<p class="muted">Googleドライブ（sawayaka.coding）の「さわやか請求書PDF」フォルダにも保存されています。' +
+          ' <a href="' + esc(r.url) + '" target="_blank">ドライブで開く</a></p>', null);
         m.ok.classList.add('hidden');
         m.cancel.textContent = '閉じる';
       });

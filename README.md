@@ -1,5 +1,8 @@
 # さわやか請求書 Webシステム
 
+**使うときのアドレス：https://sawayaka-coding.github.io/sawayaka-invoice/**
+（画面は GitHub Pages、データの処理と保存は Google Apps Script とGoogleドライブ）
+
 Google Apps Script（GAS）で動く請求書作成システムです。PC・スマホのブラウザから使えます。
 データ（顧客・品目・請求書）は Google ドライブのスプレッドシート「さわやか請求書データ」に保存されます。
 
@@ -86,3 +89,10 @@ clasp push
 ## 注意
 
 このリポジトリにはプログラムだけを置いており（公開・非公開どちらでも動作します）、顧客・価格・口座などのデータはGoogleドライブ側にだけ保存されます。データをGitHubに入れないでください。
+
+## 構成（GitHub Pages 版）
+
+- `docs/` … 画面（GitHub Pages で公開）。`docs/index.html` は `src/Index.html` から `python3 tools/build_pages.py` で作ります。
+- `docs/config.js` … Apps Script のウェブアプリURL。デプロイを作り直してURLが変わったらここを書き換えます。
+- Apps Script は「自分として実行／全員」でデプロイし、画面からは POST（`doPost`）で呼びます。Googleアカウントのログイン状態に関係なく使えます。
+- Apps Script のURLを直接開いても、同じ画面が使えます（予備）。
