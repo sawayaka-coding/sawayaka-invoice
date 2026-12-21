@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<?
+  var d = data, inv = d.inv, co = d.company, cu = d.customer, calc = d.calc;
+  function yen(n) { n = Number(n) || 0; return n.toLocaleString('ja-JP'); }
+  function jdate(s) {
+    if (!s) return '';
+    var p = String(s).split('-');
+    return p.length === 3 ? p[0] + '年' + Number(p[1]) + '月' + Number(p[2]) + '日' : s;
+  }
+  function sdate(s) {
+    if (!s) return '';
+    var p = String(s).split('-');
+    return p.length === 3 ? Number(p[1]) + '/' + Number(p[2]) : s;
+  }
+  // 表紙用：品名ごとの集計
+  var summary = [], idx = {};
+  d.lines.forEach(function (l) {
+    var k = l['品名'] + '|' + l['規格'] + '|' + l['単価'] + '|' + l['税率'];
+    if (!(k in idx)) {
+      idx[k] = summary.length;
+      summary.push({ name: l['品名'], spec: l['規格'], unit: l['単位'], price: l['単価'], rate: l['税率'], qty: 0, amount: 0 });
+    }
+    var s = summary[idx[k]];
+    s.qty += Number(l['数量']) || 0;
+    s.amount += Number(l['金額']) || 0;
+  });
+  var hasReduced = calc.breakdown.some(function (b) { return b.rate === 8; });
+  var title = co['請求書タイトル'] || '御請求書';
+  var canceled = inv['状況'] === '取消';
+?>
+<style>
+  @page { size: A4; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif; font-size: 10pt; color: #222; margin: 0; }
+  .page { width: 186mm; margin: 0 auto; position: relative; }
+  .break { page-break-before: always; }
+  h1 { text-align: center; font-size: 20pt; letter-spacing: 0.5em; margin: 0 0 6mm; border-bottom: 3px double #333; padding-bottom: 2mm; }
+  table { border-collapse: collapse; width: 100%; }
+  .head td { vertical-align: top; }
+  .to { font-size: 14pt; border-bottom: 1px solid #333; padding-bottom: 1mm; }
+  .addr { font-size: 9pt; color: #444; }
+  .meta td { padding: 0.5mm 2mm; font-size: 9pt; }
+  .meta td.k { color: #555; text-align: right; white-space: nowrap; }
+  .company { font-size: 9pt; line-height: 1.5; }
+  .company .name { font-size: 12pt; font-weight: bold; }
+  .total { margin: 6mm 0 4mm; }
+  .total td { border: 2px solid #333; padding: 3mm 4mm; font-size: 15pt; font-weight: bold; }
+  .total td.k { background: #eef6ef; width: 45mm; text-align: center; font-size: 12pt; }
+  .grid th, .grid td { border: 1px solid #555; padding: 1.2mm 1.5mm; }
+  .grid th { background: #eef6ef; font-weight: normal; font-size: 9pt; }
+  .grid td { font-size: 9pt; }
+  .num { text-align: right; white-space: nowrap; }
+  .c { text-align: center; }
+  .sum td { border: 1px solid #555; padding: 1.2mm 2mm; font-size: 9.5pt; }
+  .sum td.k { background: #f6f6f6; }
+  .note { margin-top: 4mm; border: 1px solid #999; padding: 2mm; min-height: 14mm; font-size: 9pt; white-space: pre-wrap; }
+  .bank { margin-top: 3mm; font-size: 9pt; }
+  .stamp { position: absolute; top: 30mm; left: 50mm; font-size: 40pt; color: rgba(200,0,0,0.35); border: 6px solid rgba(200,0,0,0.35); padding: 2mm 8mm; transform: rotate(-15deg); }
+  .small { font-size: 8pt; color: #555; }
+  .toolbar { position: fixed; top: 0; left: 0; right: 0; background: #2e7d32; padding: 8px; text-align: center; z-index: 10; }
+  .toolbar button { font-size: 15px; padding: 8px 18px; margin: 0 4px; border: 0; border-radius: 6px; background: #fff; color: #2e7d32; }
+  .spacer { height: 52px; }
+  @media print { .toolbar, .spacer { display: none; } }
+</style>
+</head>
+<body>
+<? if (!forPdf) { ?>
+<div class="toolbar">
+  <button onclick="window.print()">印刷 / PDF保存</button>
+  <a href="<?= appUrl ?>" target="_top"><button>一覧に戻る</button></a>
+</div>
+<div class="spacer"></div>
+<? } ?>
+
+<!-- ===== 表紙 ===== -->
+<div class="page">
+  <? if (canceled) { ?><div class="stamp">取 消</div><? } ?>
+  <h1><?= title ?></h1>
+  <table class="head">
+    <tr>
+      <td style="width:55%">
+        <? if (cu['郵便番号']) { ?><div class="addr">〒<?= cu['郵便番号'] ?></div><? } ?>
+        <div class="addr"><?= cu['住所1'] || '' ?></div>
+        <div class="addr"><?= cu['住所2'] || '' ?></div>
+        <div class="to"><?= inv['顧客名'] ?>　<?= cu['部署'] || '' ?> <?= cu['担当者'] ? cu['担当者'] + ' 様' : (inv['敬称'] || '御中') ?></div>
+        <p style="margin:3mm 0 0"><?= co['挨拶文'] || '下記のとおりご請求申し上げます。' ?></p>
+        <? if (inv['件名']) { ?><p style="margin:2mm 0 0">件名：<?= inv['件名'] ?></p><? } ?>
+      </td>
+      <td>
+        <table class="meta">
+          <tr><td class="k">請求番号</td><td><?= inv['請求番号'] ?></td></tr>
+          <tr><td class="k">請求日</td><td><?= jdate(inv['請求日']) ?></td></tr>
+          <? if (inv['支払期限']) { ?><tr><td class="k">お支払期限</td><td><?= jdate(inv['支払期限']) ?></td></tr><? } ?>
+        </table>
+        <div class="company" style="margin-top:3mm">
+          <div class="name"><?= co['会社名'] || '' ?></div>
+          <? if (co['郵便番号']) { ?><div>〒<?= co['郵便番号'] ?></div><? } ?>
+          <div><?= co['住所'] || '' ?></div>
+          <? if (co['電話']) { ?><div>TEL <?= co['電話'] ?><? if (co['FAX']) { ?>　FAX <?= co['FAX'] ?><? } ?></div><? } ?>
+          <? if (co['メール']) { ?><div><?= co['メール'] ?></div><? } ?>
+          <? if (co['登録番号']) { ?><div>登録番号：<?= co['登録番号'] ?></div><? } ?>
+        </div>
+      </td>
+    </tr>
+  </table>
+
+  <table class="total">
+    <tr><td class="k">ご請求金額</td><td>¥<?= yen(calc.total) ?> -<span style="font-size:9pt;font-weight:normal">（税込）</span></td></tr>
+  </table>
+
+  <table class="grid">
+    <tr><th>品名</th><th style="width:16%">規格</th><th style="width:10%">数量</th><th style="width:7%">単位</th><th style="width:12%">単価</th><th style="width:15%">金額</th></tr>
+    <? summary.forEach(function (s) { ?>
+    <tr>
+      <td><?= s.name ?><?= (hasReduced && s.rate === 8) ? ' ※' : '' ?></td>
+      <td><?= s.spec ?></td>
+      <td class="num"><?= s.qty ? yen(s.qty) : '' ?></td>
+      <td class="c"><?= s.unit ?></td>
+      <td class="num"><?= s.price === '' ? '' : yen(s.price) ?></td>
+      <td class="num"><?= yen(s.amount) ?></td>
+    </tr>
+    <? }); ?>
+  </table>
+
+  <table style="margin-top:3mm">
+    <tr>
+      <td style="width:45%;vertical-align:top" class="small">
+        <? if (hasReduced) { ?>※は軽減税率（8%）対象<? } ?>
+      </td>
+      <td>
+        <table class="sum">
+          <? calc.breakdown.forEach(function (b) { ?>
+          <tr><td class="k"><?= b.rate ?>%対象（税抜）</td><td class="num"><?= yen(b.base) ?></td><td class="k">消費税</td><td class="num"><?= yen(b.tax) ?></td></tr>
+          <? }); ?>
+          <tr><td class="k">小計（税抜）</td><td class="num" colspan="3"><?= yen(calc.subtotal) ?></td></tr>
+          <tr><td class="k">消費税</td><td class="num" colspan="3"><?= yen(calc.tax) ?></td></tr>
+          <tr><td class="k"><b>合計</b></td><td class="num" colspan="3"><b><?= yen(calc.total) ?></b></td></tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+
+  <? if (co['振込先']) { ?><div class="bank">【お振込先】<?= co['振込先'] ?></div><? } ?>
+  <? if (inv['備考']) { ?><div class="note">備考：<?= inv['備考'] ?></div><? } ?>
+</div>
+
+<!-- ===== 明細 ===== -->
+<div class="page break">
+  <h1 style="font-size:15pt">請 求 明 細</h1>
+  <table class="meta" style="margin-bottom:3mm;width:100%">
+    <tr><td style="text-align:left"><?= inv['顧客名'] ?> <?= inv['敬称'] || '御中' ?></td><td style="text-align:right">請求番号 <?= inv['請求番号'] ?>　請求日 <?= jdate(inv['請求日']) ?></td></tr>
+  </table>
+  <table class="grid">
+    <tr><th style="width:5%">No</th><th style="width:8%">日付</th><th>品名</th><th style="width:13%">規格</th><th style="width:8%">数量</th><th style="width:6%">単位</th><th style="width:11%">単価</th><th style="width:13%">金額</th><th style="width:12%">備考</th></tr>
+    <? d.lines.forEach(function (l, i) { ?>
+    <tr>
+      <td class="c"><?= i + 1 ?></td>
+      <td class="c"><?= sdate(l['日付']) ?></td>
+      <td><?= l['品名'] ?><?= (hasReduced && l['税率'] === 8) ? ' ※' : '' ?></td>
+      <td><?= l['規格'] ?></td>
+      <td class="num"><?= l['数量'] === '' ? '' : yen(l['数量']) ?></td>
+      <td class="c"><?= l['単位'] ?></td>
+      <td class="num"><?= l['単価'] === '' ? '' : yen(l['単価']) ?></td>
+      <td class="num"><?= yen(l['金額']) ?></td>
+      <td><?= l['備考'] ?></td>
+    </tr>
+    <? }); ?>
+    <tr><td colspan="7" class="num">小計（税抜）</td><td class="num"><?= yen(calc.subtotal) ?></td><td></td></tr>
+    <tr><td colspan="7" class="num">消費税</td><td class="num"><?= yen(calc.tax) ?></td><td></td></tr>
+    <tr><td colspan="7" class="num"><b>合計</b></td><td class="num"><b><?= yen(calc.total) ?></b></td><td></td></tr>
+  </table>
+</div>
+
+<? if (autoPrint) { ?><script>window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 400); });</script><? } ?>
+</body>
+</html>

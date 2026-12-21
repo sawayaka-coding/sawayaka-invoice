@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <?!= include('Styles') ?>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">さわやか請求書</div>
+    <nav id="nav">
+      <button data-view="list" class="active">請求書</button>
+      <button data-view="customers">顧客</button>
+      <button data-view="items">品目</button>
+      <button data-view="settings">自社情報</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 請求書一覧 -->
+    <section id="view-list" class="view">
+      <div class="toolbar">
+        <button class="primary" id="btnNew">＋ 新規作成</button>
+        <input type="search" id="fQ" placeholder="番号・顧客・件名で検索">
+        <select id="fStatus"><option value="">すべての状況</option></select>
+        <input type="month" id="fMonth" title="請求月">
+      </div>
+      <div id="invList" class="cards"></div>
+    </section>
+
+    <!-- 請求書編集 -->
+    <section id="view-edit" class="view hidden">
+      <div class="edit-head">
+        <button class="link" id="btnBack">← 一覧へ</button>
+        <h2 id="editTitle">新規請求書</h2>
+        <span id="editStatus" class="badge"></span>
+      </div>
+      <div class="form grid2">
+        <label>請求日<input type="date" id="eDate"></label>
+        <label>お支払期限<input type="date" id="eDue"></label>
+        <label class="span2">顧客
+          <select id="eCustomer"></select>
+        </label>
+        <label class="span2">件名<input type="text" id="eSubject" placeholder="例：12月分"></label>
+      </div>
+
+      <h3>明細</h3>
+      <datalist id="itemList"></datalist>
+      <div id="lines"></div>
+      <div class="row-actions">
+        <button id="btnAddLine">＋ 行を追加</button>
+      </div>
+
+      <div class="totals" id="totals"></div>
+
+      <label class="block">備考<textarea id="eNote" rows="2"></textarea></label>
+      <div class="muted" id="eCopyFrom"></div>
+
+      <div class="actions sticky">
+        <button class="primary" id="btnSave">保存</button>
+        <button id="btnIssue">発行する</button>
+        <button id="btnPrint">印刷</button>
+        <button id="btnPdf">PDF保存</button>
+        <button id="btnCopy">コピーして新規</button>
+        <select id="btnStatus" title="状況を変更"><option value="">状況を変更…</option></select>
+        <button class="danger" id="btnDelete">削除</button>
+      </div>
+    </section>
+
+    <!-- 顧客マスタ -->
+    <section id="view-customers" class="view hidden">
+      <div class="toolbar">
+        <button class="primary" data-new="customers">＋ 顧客を追加</button>
+        <input type="search" class="mq" data-kind="customers" placeholder="顧客を検索">
+        <button data-import="customers">表を貼り付けて取り込み</button>
+      </div>
+      <div id="customersList" class="cards"></div>
+    </section>
+
+    <!-- 品目マスタ -->
+    <section id="view-items" class="view hidden">
+      <div class="toolbar">
+        <button class="primary" data-new="items">＋ 品目を追加</button>
+        <input type="search" class="mq" data-kind="items" placeholder="品目を検索">
+        <button data-import="items">表を貼り付けて取り込み</button>
+      </div>
+      <div id="itemsList" class="cards"></div>
+    </section>
+
+    <!-- 自社情報 -->
+    <section id="view-settings" class="view hidden">
+      <h2>自社情報・設定</h2>
+      <p class="muted">請求書の表紙に表示される発行元の情報です。</p>
+      <div id="settingsForm" class="form"></div>
+      <div class="actions">
+        <button class="primary" id="btnSaveSettings">保存</button>
+        <a id="dataLink" target="_blank">データのスプレッドシートを開く</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- 入力ダイアログ -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-box">
+      <h3 id="modalTitle"></h3>
+      <div id="modalBody" class="form"></div>
+      <div class="actions">
+        <button class="primary" id="modalOk">保存</button>
+        <button id="modalCancel">キャンセル</button>
+        <button class="danger hidden" id="modalDelete">削除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <div id="busy" class="busy hidden"><div class="spinner"></div></div>
+
+  <div id="appUrl" data-url="<?= appUrl ?>" hidden></div>
+  <?!= include('App') ?>
+</body>
+</html>
