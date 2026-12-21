@@ -3,6 +3,7 @@
 <head>
 <base target="_top">
 <meta charset="utf-8">
+<meta name="format-detection" content="telephone=no, email=no, address=no, date=no">
 <?
   var d = data, inv = d.inv, co = d.company, cu = d.customer, calc = d.calc;
   function yen(n) { n = Number(n) || 0; return n.toLocaleString('ja-JP'); }
@@ -31,7 +32,9 @@
   .meta td.k { text-align: right; padding-right: 2mm; white-space: nowrap; }
   .to-addr { line-height: 1.6; }
   .to-name { font-size: 14pt; border-bottom: 1px solid #333; padding: 1mm 0; margin-top: 2mm; }
-  .issuer { line-height: 1.6; }
+  .issuer { line-height: 1.6; width: auto; margin-left: auto; }
+  .issuer td { padding: 0; white-space: nowrap; }
+  a, a[href^="tel"], a[href^="mailto"] { color: inherit !important; text-decoration: none !important; }
   .issuer .name { font-size: 12pt; font-weight: bold; }
   .subject { margin-top: 8mm; font-size: 12pt; border-bottom: 1px solid #333; padding-bottom: 1mm; width: 60%; }
   .greet { margin: 8mm 0 3mm; }
@@ -75,7 +78,7 @@
   <h1><?= title ?></h1>
   <table>
     <tr>
-      <td style="width:56%">
+      <td style="width:52%">
         <div class="to-addr" style="margin-top:6mm">
           <? if (cu['郵便番号']) { ?><div>〒<?= cu['郵便番号'] ?></div><? } ?>
           <? if (cu['住所1']) { ?><div><?= cu['住所1'] ?></div><? } ?>
@@ -83,21 +86,22 @@
         </div>
         <div class="to-name"><?= inv['顧客名'] ?><? if (cu['部署']) { ?>　<?= cu['部署'] ?><? } ?>　<?= cu['担当者'] ? cu['担当者'] + ' 様' : honor ?></div>
       </td>
-      <td style="width:44%">
-        <table class="meta">
+      <td style="width:48%">
+        <table class="meta" style="width:auto;margin-left:auto">
           <tr><td class="k">請求番号：</td><td><?= inv['請求番号'] ?></td></tr>
           <tr><td class="k">請求日付：</td><td><?= jdate(inv['請求日']) ?></td></tr>
           <? if (co['登録番号']) { ?><tr><td class="k">登録番号：</td><td><?= co['登録番号'] ?></td></tr><? } ?>
           <? if (inv['支払期限']) { ?><tr><td class="k">お支払期限：</td><td><?= jdate(inv['支払期限']) ?></td></tr><? } ?>
         </table>
-        <div class="issuer" style="margin-top:6mm">
+        <table class="issuer" style="margin-top:6mm"><tr><td>
           <div class="name"><?= co['会社名'] || '' ?></div>
           <? if (co['郵便番号']) { ?><div>〒<?= co['郵便番号'] ?></div><? } ?>
           <? if (co['住所']) { ?><div><?= co['住所'] ?></div><? } ?>
           <? if (co['住所2']) { ?><div><?= co['住所2'] ?></div><? } ?>
           <? if (co['電話']) { ?><div>TEL：<?= co['電話'] ?><? if (co['FAX']) { ?>　FAX：<?= co['FAX'] ?><? } ?></div><? } ?>
+          <? if (!co['電話'] && co['FAX']) { ?><div>FAX：<?= co['FAX'] ?></div><? } ?>
           <? if (co['メール']) { ?><div><?= co['メール'] ?></div><? } ?>
-        </div>
+        </td></tr></table>
       </td>
     </tr>
   </table>
