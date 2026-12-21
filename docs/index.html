@@ -53,6 +53,30 @@
     .inv-row .c-amt { grid-column: 3; grid-row: 2; }
     .inv-row .c-subj { grid-column: 1 / 4; grid-row: 3; color: var(--muted); font-size: 13px; }
   }
+  /* 売上集計 */
+  .sales-filter { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; display: grid; gap: 8px;
+                  grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; }
+  .sales-filter label { display: block; font-size: 13px; color: var(--muted); }
+  .sales-filter label > input, .sales-filter label > select { margin-top: 3px; color: var(--text); }
+  .sales-filter .f-st { grid-column: 1 / -1; }
+  .sales-filter .f-st .chips { margin: 3px 0 0; flex-wrap: wrap; overflow: visible; }
+  .sales-filter .f-btns { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+  .sales-filter .f-btns button { flex: 0 0 auto; }
+  @media (max-width: 700px) {
+    .sales-filter { grid-template-columns: 1fr 1fr; }
+    .sales-filter .f-wide { grid-column: 1 / -1; }
+    .sales-filter .f-btns button { flex: 1 1 auto; }
+  }
+  .inv-row.inv-total { cursor: default; background: #f3f8f3; border-top: 2px solid var(--g); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; }
+  .inv-row.inv-total:hover { background: #f3f8f3; }
+  .inv-total .t-label { font-weight: bold; }
+  .inv-total .t-sums { display: flex; flex-wrap: wrap; gap: 4px 18px; justify-content: flex-end; margin-left: auto; }
+  .inv-total .t-sums span { white-space: nowrap; }
+  .inv-total .t-sums b { font-size: 16px; margin-left: 4px; }
+  .inv-total .t-note { flex-basis: 100%; font-size: 12px; color: var(--muted); text-align: right; }
+  @media (max-width: 700px) {
+    .inv-total .t-sums { flex-direction: column; align-items: flex-end; width: 100%; }
+  }
   a.btnlink { display: inline-block; padding: 10px 16px; background: var(--g); color: #fff; border-radius: 6px; text-decoration: none; }
   .suggest { position: absolute; z-index: 25; background: #fff; border: 1px solid #b9c9bb; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15);
              max-height: 320px; overflow-y: auto; -webkit-overflow-scrolling: touch; min-width: 260px; }
@@ -157,6 +181,7 @@
     <div class="brand">さわやか請求書</div>
     <nav id="nav">
       <button data-view="list" class="active">請求書</button>
+      <button data-view="sales">売上集計</button>
       <button data-view="customers">顧客</button>
       <button data-view="items">品目</button>
       <button data-view="settings">自社情報</button>
@@ -188,6 +213,26 @@
       <div id="statusTabs" class="chips"></div>
       <div id="invSummary" class="muted" style="margin-bottom:6px"></div>
       <div id="invList" class="cards"></div>
+    </section>
+
+    <!-- 売上集計 -->
+    <section id="view-sales" class="view hidden">
+      <h2>売上集計</h2>
+      <div class="sales-filter">
+        <label>開始月<input type="month" id="sFrom"></label>
+        <label>終了月<input type="month" id="sTo"></label>
+        <label class="f-wide">顧客<select id="sCustomer"><option value="">すべての顧客</option></select></label>
+        <label class="f-wide">検索語<input type="search" id="sQ" placeholder="番号・顧客・件名"></label>
+        <div class="f-st"><label>状況（複数選べます）</label><div id="sStatus" class="chips"></div></div>
+        <div class="f-btns">
+          <button class="primary" id="sRun">集計する</button>
+          <button id="sThis">今月</button>
+          <button id="sPrev">先月</button>
+          <button id="sYear">今年</button>
+          <button id="sClear" class="link">条件をクリア</button>
+        </div>
+      </div>
+      <div id="salesList" class="cards"></div>
     </section>
 
     <!-- 請求書編集 -->
@@ -437,7 +482,7 @@
     document.querySelectorAll('.view').forEach(function (v) { v.classList.add('hidden'); });
     $('view-' + view).classList.remove('hidden');
     document.querySelectorAll('#nav button[data-view]').forEach(function (b) {
-      b.classList.toggle('active', b.getAttribute('data-view') === view || (view === 'edit' && b.getAttribute('data-view') === 'list'));
+      b.classList.toggle('active', b.getAttribute('data-view') === view || (view === 'edit' && b.getAttribute('data-view') === (S.returnView || 'list')));
     });
     window.scrollTo(0, 0);
     return true;
@@ -447,6 +492,7 @@
       var v = b.getAttribute('data-view');
       if (!show(v)) return;
       if (v === 'list') loadInvoices();
+      if (v === 'sales') openSales();
       if (v === 'customers') renderMaster('customers');
       if (v === 'items') renderMaster('items');
       if (v === 'settings') loadSettings();
@@ -659,9 +705,108 @@
       return;
     }
     var c = e.target.closest('.inv-row[data-no]');
-    if (c) openInvoice(c.getAttribute('data-no'));
+    if (c) { S.returnView = 'list'; openInvoice(c.getAttribute('data-no')); }
   });
-  $('btnNew').addEventListener('click', function () { newInvoice(); });
+  $('btnNew').addEventListener('click', function () { S.returnView = 'list'; newInvoice(); });
+
+  // ===== 売上集計 =====
+  var SALES_DEFAULT_ST = ['発行済み', '入金済み'];
+  var salesSt = null;   // 選んでいる状況（null＝まだ初期化していない）
+  function ymAdd(ym, n) {
+    var y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + n;
+    var d = new Date(y, m, 1);
+    return ymOf(d);
+  }
+  function openSales() {
+    var cur = $('sCustomer').value;
+    $('sCustomer').innerHTML = $('fCustomer').innerHTML;
+    $('sCustomer').value = cur;
+    if (!$('sFrom').value && !$('sTo').value && salesSt === null) {
+      $('sFrom').value = $('sTo').value = ymOf(new Date());
+    }
+    if (salesSt === null) salesSt = SALES_DEFAULT_ST.filter(function (s) { return S.boot.statuses.indexOf(s) >= 0; });
+    renderSalesStatus();
+    loadSales();
+  }
+  function renderSalesStatus() {
+    $('sStatus').innerHTML = S.boot.statuses.map(function (st) {
+      return '<button type="button" data-st="' + esc(st) + '" class="' + (salesSt.indexOf(st) >= 0 ? 'on' : '') + '">' +
+        (salesSt.indexOf(st) >= 0 ? '✓ ' : '') + esc(st) + '</button>';
+    }).join('');
+  }
+  function loadSales() {
+    var from = $('sFrom').value, to = $('sTo').value;
+    if (from && to && from > to) { var t = from; from = to; to = t; $('sFrom').value = from; $('sTo').value = to; }
+    var f = { q: $('sQ').value, customer: $('sCustomer').value };
+    if (from) f.from = from + '-01';
+    if (to) f.to = to + '-31';
+    return run('apiListInvoices', f).then(function (list) {
+      S.sales = list;
+      renderSales();
+    });
+  }
+  function renderSales() {
+    var box = $('salesList');
+    var list = (S.sales || []).filter(function (r) { return !salesSt.length || salesSt.indexOf(r['状況']) >= 0; });
+    list.sort(function (a, b) { return String(a['請求日']).localeCompare(String(b['請求日'])) || cmpNo(a, b); });
+    var custMap = {};
+    S.customers.forEach(function (c) { custMap[c['顧客コード']] = c; });
+    var sub = 0, tax = 0, total = 0;
+    list.forEach(function (r) { sub += num(r['税抜合計']); tax += num(r['消費税']); total += num(r['請求金額']); });
+    var cond = [];
+    var from = $('sFrom').value, to = $('sTo').value;
+    cond.push(from || to ? (from || '最初') + (to !== from ? '〜' + (to || '最後') : '') : '全期間');
+    cond.push(salesSt.length ? salesSt.join('・') : 'すべての状況');
+    var head = '<div class="inv-row inv-head"><div class="c-no">請求番号</div><div class="c-date">請求日</div>' +
+      '<div class="c-cust">顧客</div><div class="c-subj">件名</div><div class="c-st">状況</div><div class="c-amt">金額</div></div>';
+    var rows = list.map(function (r) {
+      var c = custMap[r['顧客コード']] || {};
+      var custLabel = esc(r['顧客名']) + (c['既定件名'] ? '／' + esc(c['既定件名']) : '') + '（' + esc(r['顧客コード']) + '）';
+      return '<div class="inv-row" data-no="' + esc(r['請求番号']) + '">' +
+        '<div class="c-no">' + esc(r['請求番号']) + '</div>' +
+        '<div class="c-date">' + esc(r['請求日']) + '</div>' +
+        '<div class="c-cust">' + custLabel + '</div>' +
+        '<div class="c-subj">' + esc(r['件名']) + '</div>' +
+        '<div class="c-st"><span class="badge s-' + esc(r['状況']) + '">' + esc(r['状況']) + '</span></div>' +
+        '<div class="c-amt">¥' + yen(r['請求金額']) + '</div>' +
+        '</div>';
+    }).join('');
+    var foot = '<div class="inv-row inv-total">' +
+      '<div class="t-label">売上合計（' + list.length + '件）</div>' +
+      '<div class="t-sums"><span>税抜<b>¥' + yen(sub) + '</b></span><span>消費税<b>¥' + yen(tax) + '</b></span>' +
+      '<span>税込<b>¥' + yen(total) + '</b></span></div>' +
+      '<div class="t-note">' + esc(cond.join('／')) + '</div></div>';
+    box.innerHTML = head + (list.length ? rows : '<div class="inv-row" style="cursor:default"><span class="muted">条件に合う請求書はありません。</span></div>') + foot;
+  }
+  $('sStatus').addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    var st = b.getAttribute('data-st'), i = salesSt.indexOf(st);
+    if (i >= 0) salesSt.splice(i, 1); else salesSt.push(st);
+    salesSt.sort(function (a, b) { return (STATUS_ORDER[a] || 9) - (STATUS_ORDER[b] || 9); });
+    renderSalesStatus();
+    renderSales();
+  });
+  $('sRun').addEventListener('click', loadSales);
+  function setSalesRange(from, to) { $('sFrom').value = from; $('sTo').value = to; loadSales(); }
+  $('sThis').addEventListener('click', function () { var m = ymOf(new Date()); setSalesRange(m, m); });
+  $('sPrev').addEventListener('click', function () { var m = ymAdd(ymOf(new Date()), -1); setSalesRange(m, m); });
+  $('sYear').addEventListener('click', function () { var y = new Date().getFullYear(); setSalesRange(y + '-01', y + '-12'); });
+  $('sClear').addEventListener('click', function () {
+    $('sFrom').value = ''; $('sTo').value = ''; $('sQ').value = ''; $('sCustomer').value = '';
+    salesSt = SALES_DEFAULT_ST.filter(function (s) { return S.boot.statuses.indexOf(s) >= 0; });
+    renderSalesStatus();
+    loadSales();
+  });
+  ['sFrom', 'sTo', 'sCustomer'].forEach(function (id) { $(id).addEventListener('change', loadSales); });
+  (function () {
+    var t;
+    $('sQ').addEventListener('input', function () { clearTimeout(t); t = setTimeout(loadSales, 400); });
+  })();
+  $('salesList').addEventListener('click', function (e) {
+    var c = e.target.closest('.inv-row[data-no]');
+    if (c) { S.returnView = 'sales'; openInvoice(c.getAttribute('data-no')); }
+  });
 
   // ===== 請求書編集 =====
   function customerOptions(selected) {
@@ -1100,10 +1245,15 @@
   $('btnDelete').addEventListener('click', function () {
     if (!confirm('請求書 ' + S.current['請求番号'] + ' を削除します。元に戻せません。よろしいですか？')) return;
     run('apiDeleteInvoice', S.current['請求番号']).then(function () {
-      S.dirty = false; show('list'); loadInvoices(); toast('削除しました');
+      S.dirty = false; backFromEdit(); toast('削除しました');
     });
   });
-  $('btnBack').addEventListener('click', function () { if (show('list')) loadInvoices(); });
+  function backFromEdit() {
+    var v = S.returnView || 'list';
+    if (!show(v)) return;
+    if (v === 'sales') loadSales(); else loadInvoices();
+  }
+  $('btnBack').addEventListener('click', backFromEdit);
 
   // ===== マスタ =====
   var MASTER = {
