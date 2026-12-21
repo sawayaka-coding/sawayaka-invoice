@@ -47,6 +47,13 @@
     .inv-row .c-subj { grid-column: 1 / 4; grid-row: 3; color: var(--muted); font-size: 13px; }
   }
   a.btnlink { display: inline-block; padding: 10px 16px; background: var(--g); color: #fff; border-radius: 6px; text-decoration: none; }
+  .suggest { position: absolute; z-index: 25; background: #fff; border: 1px solid #b9c9bb; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15);
+             max-height: 320px; overflow-y: auto; -webkit-overflow-scrolling: touch; min-width: 260px; }
+  .suggest .opt { display: flex; justify-content: space-between; gap: 12px; padding: 11px 12px; border-top: 1px solid #eef1ee; cursor: pointer; font-size: 15px; }
+  .suggest .opt:first-child { border-top: 0; }
+  .suggest .opt.on, .suggest .opt:hover { background: #e8f4ea; }
+  .suggest .opt .p { color: var(--muted); white-space: nowrap; }
+  .suggest .empty { padding: 10px 12px; color: var(--muted); font-size: 13px; }
   .notice { background: #eef5ff; border: 1px solid #c9dcf5; color: #0b4f8a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; }
 
@@ -270,6 +277,7 @@
     </div>
   </div>
 
+  <div id="suggest" class="suggest hidden"></div>
   <div id="toast" class="toast hidden"></div>
   <div id="busy" class="busy hidden"><div class="spinner"></div></div>
 
@@ -652,7 +660,7 @@
     var row = el(
       '<div class="line">' +
       '<span class="no"></span>' +
-      '<input class="f-name" type="text" list="itemList" data-k="品名" placeholder="品名（候補から選択／手入力）" value="' + esc(l['品名']) + '">' +
+      '<input class="f-name" type="text" autocomplete="off" autocorrect="off" spellcheck="false" data-k="品名" placeholder="品名（入力すると候補が出ます）" value="' + esc(l['品名']) + '">' +
       '<input class="f-qty num" type="text" inputmode="decimal" data-k="数量" placeholder="数量" value="' + esc(l['数量']) + '">' +
       '<input class="f-price num" type="text" inputmode="decimal" data-k="単価" placeholder="単価" value="' + esc(l['単価']) + '">' +
       '<select class="f-rate" data-k="税率" title="税率">' + rateOptions(l['税率']) + '</select>' +
@@ -687,6 +695,93 @@
     return act.filter(function (it) { return itemKey(it) === text; })[0] ||
       act.filter(function (it) { return it['品名'] === text; })[0] || null;
   }
+  // ===== 品名の候補（自前のドロップダウン：iPad・スマホ・PC共通） =====
+  // 全角/半角・ひらがな/カタカナ・大文字/小文字・空白の違いを無視して部分一致で探す
+  function normText(t) {
+    t = String(t || '');
+    if (t.normalize) t = t.normalize('NFKC');
+    t = t.replace(/[\u3041-\u3096]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 0x60); });
+    return t.toLowerCase().replace(/[\s・･\-ー－‐]/g, function (c) { return /[ー－‐\-]/.test(c) ? 'ー' : ''; });
+  }
+  var sug = { row: null, input: null, list: [], idx: -1 };
+  function searchItems(q) {
+    var words = String(q || '').split(/[\s　]+/).map(normText).filter(String);
+    var act = S.items.filter(function (it) { return isActive(it['有効']); });
+    if (!words.length) return act.slice(0, 50);
+    var hits = [];
+    act.forEach(function (it) {
+      var key = normText(it['品名'] + ' ' + (it['規格'] || '') + ' ' + (it['品目コード'] || ''));
+      if (words.every(function (w) { return key.indexOf(w) >= 0; })) {
+        hits.push({ it: it, score: normText(it['品名']).indexOf(words[0]) === 0 ? 0 : 1 });
+      }
+    });
+    hits.sort(function (a, b) { return a.score - b.score || String(a.it['品名']).localeCompare(String(b.it['品名']), 'ja'); });
+    return hits.slice(0, 50).map(function (h) { return h.it; });
+  }
+  function showSuggest(input) {
+    var row = input.closest('.line');
+    sug.row = row; sug.input = input; sug.idx = -1;
+    sug.list = searchItems(input.value);
+    var box = $('suggest');
+    if (!sug.list.length) {
+      box.innerHTML = '<div class="empty">品目マスタに見つかりません。そのまま入力すれば手入力の品目になります。</div>';
+    } else {
+      box.innerHTML = sug.list.map(function (it, i) {
+        return '<div class="opt" data-i="' + i + '"><span>' + esc(itemKey(it)) + '</span><span class="p">¥' + yen(it['単価']) + (it['単位'] ? '/' + esc(it['単位']) : '') + '</span></div>';
+      }).join('');
+    }
+    placeSuggest();
+    box.classList.remove('hidden');
+  }
+  function placeSuggest() {
+    if (!sug.input) return;
+    var r = sug.input.getBoundingClientRect(), box = $('suggest');
+    var w = Math.max(r.width, Math.min(420, window.innerWidth - 16));
+    var left = Math.min(r.left, window.innerWidth - w - 8);
+    box.style.width = w + 'px';
+    box.style.left = (Math.max(8, left) + window.scrollX) + 'px';
+    box.style.top = (r.bottom + 2 + window.scrollY) + 'px';
+  }
+  function hideSuggest() { $('suggest').classList.add('hidden'); sug.input = null; sug.row = null; }
+  function pickSuggest(i) {
+    var it = sug.list[i];
+    if (!it || !sug.row) return;
+    var row = sug.row;
+    applyItem(row, it);
+    S.dirty = true;
+    hideSuggest();
+    var q = row.querySelector('[data-k=数量]');
+    if (q && window.innerWidth >= 800) { q.focus(); q.select(); }
+  }
+  function markSuggest() {
+    $('suggest').querySelectorAll('.opt').forEach(function (o, i) { o.classList.toggle('on', i === sug.idx); });
+    var on = $('suggest').querySelector('.opt.on');
+    if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
+  }
+  // タップで選ぶ（入力欄からフォーカスが外れる前に処理する）
+  $('suggest').addEventListener('mousedown', function (e) { e.preventDefault(); });
+  $('suggest').addEventListener('click', function (e) {
+    var o = e.target.closest('.opt');
+    if (o) pickSuggest(Number(o.getAttribute('data-i')));
+  });
+  $('lines').addEventListener('focusin', function (e) {
+    if (e.target.getAttribute('data-k') === '品名' && editable()) showSuggest(e.target);
+  });
+  $('lines').addEventListener('focusout', function (e) {
+    if (e.target.getAttribute('data-k') === '品名') setTimeout(function () {
+      if (document.activeElement !== sug.input) hideSuggest();
+    }, 200);
+  });
+  $('lines').addEventListener('keydown', function (e) {
+    if (e.target.getAttribute('data-k') !== '品名' || $('suggest').classList.contains('hidden') || e.isComposing) return;
+    if (e.key === 'ArrowDown') { sug.idx = Math.min(sug.list.length - 1, sug.idx + 1); markSuggest(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { sug.idx = Math.max(0, sug.idx - 1); markSuggest(); e.preventDefault(); }
+    else if (e.key === 'Enter' && sug.idx >= 0) { pickSuggest(sug.idx); e.preventDefault(); }
+    else if (e.key === 'Escape') { hideSuggest(); }
+  });
+  window.addEventListener('resize', placeSuggest);
+  window.addEventListener('scroll', placeSuggest, { passive: true });
+
   function applyItem(row, it) {
     row.dataset.code = it['品目コード'];
     row.querySelector('[data-k=品名]').value = it['品名'];
@@ -708,6 +803,7 @@
     if (!row) return;
     S.dirty = true;
     if (e.target.getAttribute('data-k') === '品名') {
+      showSuggest(e.target);
       var it = findItem(e.target.value);
       if (it && itemKey(it) === e.target.value.trim()) { applyItem(row, it); return; }
       if (row.dataset.code) {
