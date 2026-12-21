@@ -54,26 +54,21 @@
   .line { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 8px;
           display: grid; gap: 6px; grid-template-columns: repeat(6, 1fr); position: relative; }
   .line .no { position: absolute; top: -9px; left: 8px; background: var(--g); color: #fff; border-radius: 9px; font-size: 11px; padding: 0 7px; }
-  .line .f-date { grid-column: span 2; }
-  .line .f-name { grid-column: span 4; }
-  .line .f-spec { grid-column: span 3; }
-  .line .f-qty { grid-column: span 2; }
-  .line .f-unit { grid-column: span 1; }
-  .line .f-price { grid-column: span 2; }
-  .line .f-rate { grid-column: span 1; }
-  .line .f-amount { grid-column: span 3; text-align: right; font-weight: bold; align-self: center; font-size: 16px; }
-  .line .f-note { grid-column: span 4; }
+  .line .f-name { grid-column: span 6; }
+  .line .f-qty, .line .f-price, .line .f-rate { grid-column: span 2; }
+  .line .f-amount { grid-column: span 2; text-align: right; font-weight: bold; align-self: center; font-size: 16px; }
+  .line .f-note { grid-column: span 2; }
   .line .f-ops { grid-column: span 2; display: flex; gap: 4px; justify-content: flex-end; }
   .line input, .line select { min-height: 38px; padding: 6px 8px; }
   .line input.num { text-align: right; }
   .line .reg { font-size: 12px; color: #a15c00; border-color: #f2d29b; background: #fff8ec; }
   .line .lbl { display: none; }
   @media (min-width: 900px) {
-    .line { grid-template-columns: 130px minmax(160px,2fr) 110px 70px 56px 90px 70px 100px minmax(80px,1fr) 140px; align-items: center; }
+    .line { grid-template-columns: minmax(220px,3fr) 80px 100px 76px 110px minmax(100px,1.2fr) 140px; align-items: center; }
     .line > * { grid-column: auto !important; }
     .lines-head { display: grid !important; }
   }
-  .lines-head { display: none; grid-template-columns: 130px minmax(160px,2fr) 110px 70px 56px 90px 70px 100px minmax(80px,1fr) 140px; gap: 6px; font-size: 12px; color: var(--muted); padding: 0 9px 4px; }
+  .lines-head { display: none; grid-template-columns: minmax(220px,3fr) 80px 100px 76px 110px minmax(100px,1.2fr) 140px; gap: 6px; font-size: 12px; color: var(--muted); padding: 0 9px 4px; }
 
   .row-actions { margin: 4px 0 12px; }
   .totals { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }

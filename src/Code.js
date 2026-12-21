@@ -29,7 +29,7 @@ var SHEETS = {
   customers: {
     name: '顧客マスタ',
     key: '顧客コード',
-    headers: ['顧客コード', '顧客名', '敬称', '郵便番号', '住所1', '住所2', '部署', '担当者', '電話', 'FAX', 'メール', '締日', '支払条件', '備考', '有効']
+    headers: ['顧客コード', '顧客名', '敬称', '既定件名', '郵便番号', '住所1', '住所2', '部署', '担当者', '電話', 'FAX', 'メール', '締日', '支払条件', '備考', '有効']
   },
   items: {
     name: '品目マスタ',
@@ -50,18 +50,21 @@ var SHEETS = {
 var DEFAULT_SETTINGS = [
   ['会社名', '', '請求書の発行元として表紙に表示'],
   ['郵便番号', '', ''],
-  ['住所', '', ''],
+  ['住所', '', '1行目'],
+  ['住所2', '', '2行目（ビル名など）'],
   ['電話', '', ''],
   ['FAX', '', ''],
   ['メール', '', ''],
   ['登録番号', '', '適格請求書発行事業者の登録番号（T＋13桁）'],
-  ['振込先', '', '例：○○銀行 ○○支店 普通 1234567 ｻﾜﾔｶ'],
+  ['振込案内文', 'お支払いは、下記口座にお振込いただきますようお願い申し上げます。', ''],
+  ['振込先', '', '銀行名・口座番号・口座名義（改行して複数行で入力）'],
   ['標準税率', '10', '品目に税率がない場合に使用（%）'],
-  ['端数処理', '切り捨て', '消費税の端数：切り捨て／四捨五入／切り上げ'],
-  ['請求番号接頭辞', '', '請求番号の先頭につける文字（例：S-）'],
-  ['支払期限日数', '30', '請求日から支払期限までの日数（月末締め翌月末なら「翌月末」と入力）'],
-  ['請求書タイトル', '御請求書', ''],
-  ['挨拶文', '下記のとおりご請求申し上げます。', ''],
+  ['端数処理', '四捨五入', '消費税の端数：四捨五入／切り捨て／切り上げ（これまでのExcelは四捨五入表示）'],
+  ['開始請求番号', '1001', '最初の請求書の番号。以降は1ずつ増えます'],
+  ['請求番号接頭辞', '', '請求番号の先頭につける文字（通常は空欄）'],
+  ['支払期限日数', '', '空欄なら支払期限を入れない。数字なら請求日からの日数、「翌月末」も可'],
+  ['請求書タイトル', '請求書', ''],
+  ['挨拶文', '下記の通りご請求申し上げます', ''],
   ['利用者メール', '', 'アクセスを許可するGoogleアカウント（カンマ区切り、空欄なら制限なし）']
 ];
 
@@ -108,10 +111,11 @@ function setup() {
   var def = ss.getSheetByName('シート1') || ss.getSheetByName('Sheet1');
   if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
 
+  // 自社情報：足りない項目だけ追加（入力済みの値は変えない）
   var st = ss.getSheetByName(SHEETS.settings.name);
-  if (st.getLastRow() < 2) {
-    st.getRange(2, 1, DEFAULT_SETTINGS.length, 3).setValues(DEFAULT_SETTINGS);
-  }
+  var have = st.getLastRow() > 1 ? st.getRange(2, 1, st.getLastRow() - 1, 1).getValues().map(function (r) { return r[0]; }) : [];
+  var add = DEFAULT_SETTINGS.filter(function (r) { return have.indexOf(r[0]) < 0; });
+  if (add.length) st.getRange(st.getLastRow() + 1, 1, add.length, 3).setValues(add);
   getPdfFolder_();
   Logger.log('データファイル: ' + ss.getUrl());
   return ss.getUrl();
@@ -311,7 +315,7 @@ function apiDeleteMaster(kind, key) {
 
 function nameKey_(kind, r) {
   if (kind === 'items') return String(r['品名'] || '').trim() + '|' + String(r['規格'] || '').trim();
-  return String(r['顧客名'] || '').trim();
+  return String(r['顧客名'] || '').trim() + '|' + String(r['既定件名'] || '').trim();
 }
 
 function masterDef_(kind) {
@@ -493,20 +497,17 @@ function toNum_(v) {
   return isNaN(n) ? 0 : n;
 }
 
-/** 請求番号：接頭辞＋YYYYMM-連番3桁（月ごとに採番） */
+/** 請求番号：接頭辞＋通し番号（自社情報の「開始請求番号」から1ずつ増える） */
 function nextInvoiceNo_(dateStr, settings) {
   var prefix = String(settings['請求番号接頭辞'] || '');
-  var ym = String(dateStr).replace(/-/g, '').slice(0, 6);
-  var head = prefix + ym + '-';
-  var max = 0;
+  var max = toNum_(settings['開始請求番号'] || 1001) - 1;
   readAll_(SHEETS.invoices).forEach(function (r) {
     var no = String(r['請求番号']);
-    if (no.indexOf(head) === 0) {
-      var n = parseInt(no.slice(head.length), 10);
-      if (!isNaN(n)) max = Math.max(max, n);
-    }
+    if (no.indexOf(prefix) !== 0) return;
+    var rest = no.slice(prefix.length);
+    if (/^\d+$/.test(rest)) max = Math.max(max, parseInt(rest, 10));
   });
-  return head + ('000' + (max + 1)).slice(-3);
+  return prefix + String(max + 1);
 }
 
 /** 状況の変更（入力中／発行済み／入金済み／取消） */
@@ -550,8 +551,9 @@ function apiCopyInvoice(no) {
 }
 
 function calcDueDate_(dateStr, rule) {
+  rule = String(rule || '').trim();
+  if (!rule || !dateStr) return '';
   var d = new Date(dateStr + 'T00:00:00+09:00');
-  rule = String(rule || '30');
   if (rule.indexOf('翌月末') >= 0) {
     d = new Date(d.getFullYear(), d.getMonth() + 2, 0);
   } else {

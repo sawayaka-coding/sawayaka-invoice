@@ -125,7 +125,7 @@
     var list = S.customers.filter(function (c) { return isActive(c['有効']) || c['顧客コード'] === selected; });
     return '<option value="">（顧客を選択）</option>' + list.map(function (c) {
       return '<option value="' + esc(c['顧客コード']) + '"' + (c['顧客コード'] === selected ? ' selected' : '') + '>' +
-        esc(c['顧客名']) + '（' + esc(c['顧客コード']) + '）</option>';
+        esc(c['顧客名']) + (c['既定件名'] ? '／' + esc(c['既定件名']) : '') + '（' + esc(c['顧客コード']) + '）</option>';
     }).join('');
   }
 
@@ -161,7 +161,7 @@
     $('eSubject').value = inv['件名'] || '';
     $('eNote').value = inv['備考'] || '';
     $('eCopyFrom').textContent = inv['コピー元'] ? 'コピー元：' + inv['コピー元'] : '';
-    $('lines').innerHTML = '<div class="lines-head"><div>日付</div><div>品名</div><div>規格</div><div>数量</div><div>単位</div><div>単価</div><div>税率</div><div style="text-align:right">金額</div><div>備考</div><div></div></div>';
+    $('lines').innerHTML = '<div class="lines-head"><div>品名</div><div style="text-align:right">数量</div><div style="text-align:right">単価</div><div>税率</div><div style="text-align:right">金額（税抜）</div><div>摘要</div><div></div></div>';
     (inv.lines || []).forEach(function (l) { addLine(l); });
     var ed = editable();
     document.querySelectorAll('#view-edit input, #view-edit select, #view-edit textarea').forEach(function (x) {
@@ -193,18 +193,17 @@
     var row = el(
       '<div class="line">' +
       '<span class="no"></span>' +
-      '<input class="f-date" type="date" data-k="日付" value="' + esc(l['日付']) + '" title="日付">' +
       '<input class="f-name" type="text" list="itemList" data-k="品名" placeholder="品名（候補から選択／手入力）" value="' + esc(l['品名']) + '">' +
-      '<input class="f-spec" type="text" data-k="規格" placeholder="規格" value="' + esc(l['規格']) + '">' +
       '<input class="f-qty num" type="text" inputmode="decimal" data-k="数量" placeholder="数量" value="' + esc(l['数量']) + '">' +
-      '<input class="f-unit" type="text" data-k="単位" placeholder="単位" value="' + esc(l['単位']) + '">' +
       '<input class="f-price num" type="text" inputmode="decimal" data-k="単価" placeholder="単価" value="' + esc(l['単価']) + '">' +
       '<select class="f-rate" data-k="税率" title="税率">' + rateOptions(l['税率']) + '</select>' +
       '<div class="f-amount">¥0</div>' +
-      '<input class="f-note" type="text" data-k="備考" placeholder="備考" value="' + esc(l['備考']) + '">' +
+      '<input class="f-note" type="text" data-k="備考" placeholder="摘要" value="' + esc(l['備考']) + '">' +
       '<div class="f-ops"><button class="reg hidden" title="この品目を品目マスタに登録">マスタ登録</button><button class="del" title="行を削除">✕</button></div>' +
       '</div>');
     row.dataset.code = l['品目コード'] || '';
+    // 隠し項目（規格・単位・日付）は保持だけする
+    row.dataset.extra = JSON.stringify({ '規格': l['規格'] || '', '単位': l['単位'] || '', '日付': l['日付'] || '' });
     $('lines').appendChild(row);
     numberLines();
     updateRegButton(row);
@@ -232,8 +231,7 @@
   function applyItem(row, it) {
     row.dataset.code = it['品目コード'];
     row.querySelector('[data-k=品名]').value = it['品名'];
-    row.querySelector('[data-k=規格]').value = it['規格'] || '';
-    row.querySelector('[data-k=単位]').value = it['単位'] || '';
+    row.dataset.extra = JSON.stringify({ '規格': it['規格'] || '', '単位': it['単位'] || '', '日付': '' });
     row.querySelector('[data-k=単価]').value = it['単価'];
     if (it['税率'] !== '' && it['税率'] !== undefined) row.querySelector('[data-k=税率]').innerHTML = rateOptions(it['税率']);
     var q = row.querySelector('[data-k=数量]');
@@ -284,20 +282,28 @@
     }
   });
   $('btnAddLine').addEventListener('click', function () {
-    var r = addLine();
+    var rows = document.querySelectorAll('#lines .line');
+    var prevNote = rows.length ? rows[rows.length - 1].querySelector('[data-k=備考]').value : '';
+    var r = addLine({ '備考': prevNote });
     S.dirty = true;
     r.querySelector('[data-k=品名]').focus();
+  });
+  $('eCustomer').addEventListener('change', function () {
+    var c = S.customers.filter(function (x) { return x['顧客コード'] === $('eCustomer').value; })[0];
+    if (c && c['既定件名'] && (!$('eSubject').value || confirm('件名を「' + c['既定件名'] + '」にしますか？'))) $('eSubject').value = c['既定件名'];
   });
   ['eDate', 'eDue', 'eCustomer', 'eSubject', 'eNote'].forEach(function (id) {
     $(id).addEventListener('input', function () { S.dirty = true; });
   });
   $('eDate').addEventListener('change', function () {
     if (!$('eDate').value) return;
-    call('apiCalcDueDate', $('eDate').value).then(function (due) { $('eDue').value = due; });
+    call('apiCalcDueDate', $('eDate').value).then(function (due) { if (due) $('eDue').value = due; });
   });
 
   function readLine(row) {
     var o = { '品目コード': row.dataset.code || '' };
+    var ex = row.dataset.extra ? JSON.parse(row.dataset.extra) : {};
+    Object.keys(ex).forEach(function (k) { o[k] = ex[k]; });
     row.querySelectorAll('[data-k]').forEach(function (x) { o[x.getAttribute('data-k')] = x.value.trim(); });
     return o;
   }
@@ -415,7 +421,8 @@
     customers: {
       title: '顧客', key: '顧客コード',
       fields: [
-        ['顧客コード', 'text', '空欄なら自動採番'], ['顧客名', 'text'], ['敬称', 'select', ['御中', '様', '殿']],
+        ['顧客コード', 'text', '空欄なら自動採番'], ['顧客名', 'text', '例：株式会社○○'], ['敬称', 'select', ['御中', '様', '殿']],
+        ['既定件名', 'text', '請求書の件名に自動で入る（例：飛鳥Ⅲホテル部）'],
         ['郵便番号', 'text'], ['住所1', 'text'], ['住所2', 'text'], ['部署', 'text'], ['担当者', 'text'],
         ['電話', 'tel'], ['FAX', 'tel'], ['メール', 'email'], ['締日', 'text', '例：末日／20日'],
         ['支払条件', 'text', '例：翌月末払い'], ['備考', 'text'], ['有効', 'select', ['有効', '無効']]
@@ -423,6 +430,7 @@
       line: function (c) {
         return '<div class="t">' + esc(c['顧客名']) + ' <span class="muted">' + esc(c['敬称']) + '</span></div>' +
           '<div class="r muted">' + esc(c['顧客コード']) + '</div>' +
+          (c['既定件名'] ? '<div>件名：' + esc(c['既定件名']) + '</div><div></div>' : '') +
           '<div class="muted">' + esc([c['住所1'], c['担当者'], c['電話']].filter(String).join('　')) + '</div><div></div>';
       }
     },
@@ -557,7 +565,7 @@
     run('apiGetSettings').then(function (rows) {
       settingsRows = rows;
       $('settingsForm').innerHTML = rows.map(function (r, i) {
-        var long = r['項目'] === '振込先' || r['項目'] === '住所' || r['項目'] === '挨拶文';
+        var long = r['項目'] === '振込先' || r['項目'] === '振込案内文';
         return '<label>' + esc(r['項目']) + (r['説明'] ? ' <span class="muted">（' + esc(r['説明']) + '）</span>' : '') +
           (long ? '<textarea data-i="' + i + '" rows="2">' + esc(r['値']) + '</textarea>'
                 : '<input data-i="' + i + '" value="' + esc(r['値']) + '">') + '</label>';
