@@ -65,12 +65,21 @@ var DEFAULT_SETTINGS = [
   ['支払期限日数', '', '空欄なら支払期限を入れない。数字なら請求日からの日数、「翌月末」も可'],
   ['請求書タイトル', '請求書', ''],
   ['挨拶文', '下記の通りご請求申し上げます', ''],
-  ['利用者メール', '', 'アクセスを許可するGoogleアカウント（カンマ区切り、空欄なら制限なし）']
+  ['利用者メール', '', '使ってよいGoogleアカウント（カンマ区切り）。保存すると、この人たちにデータが自動で共有されます']
 ];
 
 // ===== Web画面 =====
 function doGet(e) {
-  checkAccess_();
+  try {
+    checkAccess_();
+  } catch (err) {
+    return HtmlService.createHtmlOutput(
+      '<div style="font-family:sans-serif;padding:24px;line-height:1.7">' +
+      '<h2>' + APP_NAME + '</h2><p>' + String(err.message).replace(/</g, '&lt;') + '</p>' +
+      '<p>ログイン中のアカウント：' + (Session.getActiveUser().getEmail() || '不明') + '</p></div>')
+      .setTitle(APP_NAME)
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
   var params = (e && e.parameter) || {};
   if (params.view === 'print' && params.id) {
     var t = HtmlService.createTemplateFromFile('Print');
@@ -117,6 +126,7 @@ function setup() {
   var add = DEFAULT_SETTINGS.filter(function (r) { return have.indexOf(r[0]) < 0; });
   if (add.length) st.getRange(st.getLastRow() + 1, 1, add.length, 3).setValues(add);
   getPdfFolder_();
+  shareWithUsers_();
   Logger.log('データファイル: ' + ss.getUrl());
   return ss.getUrl();
 }
@@ -155,12 +165,57 @@ function getPdfFolder_() {
   return f;
 }
 
+/**
+ * 利用者のチェック。
+ * Webアプリは「アクセスしているユーザーとして実行」するので、
+ * ①データのスプレッドシートが共有されていない人はそもそも読めない
+ * ②さらに自社情報の「利用者メール」に載っている人だけ通す（二重のチェック）
+ */
 function checkAccess_() {
-  var allowed = String(getSettingsMap_()['利用者メール'] || '').trim();
-  if (!allowed) return;
+  var map;
+  try {
+    map = getSettingsMap_();
+  } catch (err) {
+    throw new Error('このアカウントにはデータへのアクセス権がありません。管理者に共有を依頼してください。');
+  }
+  var list = parseEmails_(map['利用者メール']);
+  if (!list.length) return;
   var me = (Session.getActiveUser().getEmail() || '').toLowerCase();
-  var list = allowed.toLowerCase().split(/[,\s、]+/).filter(String);
-  if (me && list.indexOf(me) < 0) throw new Error('このアカウント（' + me + '）には利用権限がありません。');
+  if (!me || list.indexOf(me) < 0) {
+    throw new Error('このアカウント（' + (me || '不明') + '）には利用権限がありません。');
+  }
+}
+
+function parseEmails_(text) {
+  return String(text || '').toLowerCase().split(/[,\s、，;；]+/).filter(function (x) { return x.indexOf('@') > 0; });
+}
+
+/** 利用者メールの人に、データのスプレッドシートとPDFフォルダを「編集者」として共有する */
+function shareWithUsers_() {
+  var list = parseEmails_(getSettingsMap_()['利用者メール']);
+  if (!list.length) return [];
+  var done = [];
+  var file = DriveApp.getFileById(getSs_().getId());
+  var folder = getPdfFolder_();
+  var have = file.getEditors().concat(file.getOwner() ? [file.getOwner()] : [])
+    .map(function (u) { return String(u.getEmail()).toLowerCase(); });
+  list.forEach(function (email) {
+    if (have.indexOf(email) >= 0) return;
+    try {
+      file.addEditor(email);
+      folder.addEditor(email);
+      done.push(email);
+    } catch (err) {
+      Logger.log('共有できませんでした: ' + email + ' ' + err);
+    }
+  });
+  return done;
+}
+
+/** 手動実行用：利用者メールの人に共有する（setup後や利用者を追加したときに実行） */
+function shareData() {
+  var done = shareWithUsers_();
+  Logger.log(done.length ? '共有しました: ' + done.join(', ') : '新しく共有する人はいません');
 }
 
 // ===== シート読み書きの共通処理 =====
@@ -262,7 +317,9 @@ function apiSaveSettings(rows) {
     if (n > 1) sh.getRange(2, 1, n - 1, 3).clearContent();
     var vals = rows.map(function (r) { return [r['項目'], r['値'], r['説明'] || '']; });
     if (vals.length) sh.getRange(2, 1, vals.length, 3).setValues(vals);
-    return true;
+    var shared = [];
+    try { shared = shareWithUsers_(); } catch (err) { Logger.log(err); }
+    return { shared: shared };
   });
 }
 

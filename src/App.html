@@ -576,9 +576,9 @@
     $('settingsForm').querySelectorAll('[data-i]').forEach(function (x) {
       settingsRows[Number(x.getAttribute('data-i'))]['値'] = x.value.trim();
     });
-    run('apiSaveSettings', settingsRows).then(function () {
+    run('apiSaveSettings', settingsRows).then(function (r) {
       settingsRows.forEach(function (r) { S.boot.settings[r['項目']] = r['値']; });
-      toast('保存しました');
+      toast('保存しました' + (r && r.shared && r.shared.length ? '（' + r.shared.join('、') + ' にデータを共有しました）' : ''));
     });
   });
 
