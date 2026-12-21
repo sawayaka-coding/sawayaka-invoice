@@ -173,6 +173,7 @@
           <option value="status-asc">状況順</option>
         </select>
         <button id="btnClear" class="link">条件をクリア</button>
+        <button id="btnExport">Excel出力</button>
       </div>
       <div id="statusTabs" class="chips"></div>
       <div id="invSummary" class="muted" style="margin-bottom:6px"></div>
@@ -546,6 +547,81 @@
           '</div>';
       }).join('');
   }
+
+  // ===== Excel出力（明細を1行ずつ） =====
+  function loadXlsx() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    var srcs = API_URL ? ['vendor/xlsx.full.min.js', 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js']
+                       : ['https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js'];
+    return srcs.reduce(function (p, src) {
+      return p.catch(function () {
+        return new Promise(function (resolve, reject) {
+          var sc = document.createElement('script');
+          sc.src = src;
+          sc.onload = function () { window.XLSX ? resolve(window.XLSX) : reject(new Error('load')); };
+          sc.onerror = function () { reject(new Error('load')); };
+          document.head.appendChild(sc);
+        });
+      });
+    }, Promise.reject(new Error('start'))).catch(function () {
+      throw new Error('Excel作成の部品を読み込めませんでした。通信状態を確認してください。');
+    });
+  }
+  function ymOf(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2); }
+  $('btnExport').addEventListener('click', function () {
+    var m = $('fMonth').value;
+    var thisM = ymOf(new Date());
+    var custOpts = $('fCustomer').innerHTML;
+    var stOpts = '<option value="">すべて</option><option value="*nocancel">取消を除く</option>' +
+      S.boot.statuses.map(function (st) { return '<option>' + esc(st) + '</option>'; }).join('');
+    var mm = openModal('請求明細をExcelに出力',
+      '<div class="grid2 form">' +
+      '<label>開始月<input type="month" id="xFrom" value="' + esc(m || thisM) + '"></label>' +
+      '<label>終了月<input type="month" id="xTo" value="' + esc(m || thisM) + '"></label>' +
+      '</div>' +
+      '<label>顧客<select id="xCust">' + custOpts + '</select></label>' +
+      '<label>状況<select id="xStatus">' + stOpts + '</select></label>' +
+      '<label>検索語（請求番号・顧客・件名）<input type="text" id="xQ" value="' + esc($('fQ').value) + '"></label>' +
+      '<p class="muted">開始月・終了月を空にすると、全期間が対象になります。1行に明細1件ずつ出力し、2枚目のシートに請求書ごとの合計も入れます。</p>',
+      function () {
+        var from = $('xFrom').value, to = $('xTo').value;
+        if (from && to && from > to) { var t = from; from = to; to = t; }
+        var st = $('xStatus').value;
+        var f = { q: $('xQ').value, customer: $('xCust').value, status: st === '*nocancel' ? '' : st };
+        if (from) f.from = from + '-01';
+        if (to) f.to = to + '-31';
+        Promise.all([run('apiExportLines', f), loadXlsx()]).then(function (res) {
+          var data = res[0], X = res[1];
+          if (st === '*nocancel') {
+            data.lines = data.lines.filter(function (r) { return r['状況'] !== '取消'; });
+            data.invoices = data.invoices.filter(function (r) { return r['状況'] !== '取消'; });
+          }
+          if (!data.lines.length && !data.invoices.length) { toast('条件に合う請求書がありません', true); return; }
+          var wb = X.utils.book_new();
+          var cols1 = ['請求番号', '請求日', '状況', '顧客コード', '顧客名', '件名', '行', '品目コード', '品名', '数量', '単価', '金額（税抜）', '税率(%)', '摘要'];
+          var ws1 = X.utils.json_to_sheet(data.lines, { header: cols1 });
+          ws1['!cols'] = [8, 11, 8, 9, 26, 22, 5, 9, 32, 7, 9, 11, 7, 14].map(function (w) { return { wch: w }; });
+          X.utils.book_append_sheet(wb, ws1, '請求明細');
+          var cols2 = ['請求番号', '請求日', '状況', '顧客コード', '顧客名', '件名', '明細数', '税抜合計', '消費税', '請求金額', '備考'];
+          var ws2 = X.utils.json_to_sheet(data.invoices, { header: cols2 });
+          ws2['!cols'] = [8, 11, 8, 9, 26, 22, 7, 11, 9, 11, 20].map(function (w) { return { wch: w }; });
+          X.utils.book_append_sheet(wb, ws2, '請求書一覧');
+          // 端末によって日本語のファイル名が使えないことがあるため、英数字の名前にする
+          var name = 'seikyu_meisai_' + (from || 'all') + (to && to !== from ? '_' + to : '') + '.xlsx';
+          var buf = X.write(wb, { bookType: 'xlsx', type: 'array' });
+          var url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+          var link = document.createElement('a');
+          link.href = url; link.download = name; link.style.display = 'none';
+          document.body.appendChild(link); link.click();
+          setTimeout(function () { URL.revokeObjectURL(url); link.remove(); }, 60000);
+          closeModal();
+          toast('Excelを作成しました（明細 ' + data.lines.length + '行）');
+        }).catch(function (e) { if (e && e.message) toast(e.message, true); });
+      });
+    $('xCust').value = $('fCustomer').value;
+    $('xStatus').value = curStatus || '';
+    mm.ok.textContent = 'ダウンロード';
+  });
 
   $('statusTabs').addEventListener('click', function (e) {
     var b = e.target.closest('button');

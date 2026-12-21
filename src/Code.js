@@ -276,7 +276,8 @@ var API_ = {
   deleteInvoice: function (no) { return apiDeleteInvoice_(no); },
   makePdf: function (no) { return apiMakePdf_(no); },
   calcDueDate: function (d) { return apiCalcDueDate_(d); },
-  printHtml: function (no) { return apiPrintHtml_(no); }
+  printHtml: function (no) { return apiPrintHtml_(no); },
+  exportLines: function (f) { return apiExportLines_(f); }
 };
 
 /** 画面からの呼び出し口：api(トークン, 処理名, 引数の配列) */
@@ -755,6 +756,45 @@ function apiMakePdf_(no) {
     download: 'https://drive.google.com/uc?export=download&id=' + file.getId(),
     base64: Utilities.base64Encode(blob.getBytes())
   };
+}
+
+/**
+ * Excel出力用：条件に合う請求書と、その明細をまとめて返す
+ * filter: { q, customer, status, from, to }（apiListInvoices_ と同じ）
+ */
+function apiExportLines_(filter) {
+  var invs = apiListInvoices_(filter || {});
+  if (filter && filter.status) invs = invs.filter(function (r) { return r['状況'] === filter.status; });
+  invs.sort(function (a, b) {
+    return String(a['請求日']).localeCompare(String(b['請求日'])) ||
+      (parseInt(a['請求番号'], 10) || 0) - (parseInt(b['請求番号'], 10) || 0);
+  });
+  var want = {};
+  invs.forEach(function (r) { want[String(r['請求番号'])] = r; });
+  var lines = readAll_(SHEETS.lines).filter(function (l) { return want[String(l['請求番号'])]; });
+  var byNo = {};
+  lines.forEach(function (l) { (byNo[String(l['請求番号'])] = byNo[String(l['請求番号'])] || []).push(l); });
+  var rows = [];
+  invs.forEach(function (inv) {
+    var ls = (byNo[String(inv['請求番号'])] || []).sort(function (a, b) { return toNum_(a['行']) - toNum_(b['行']); });
+    ls.forEach(function (l) {
+      rows.push({
+        '請求番号': inv['請求番号'], '請求日': inv['請求日'], '状況': inv['状況'],
+        '顧客コード': inv['顧客コード'], '顧客名': inv['顧客名'], '件名': inv['件名'],
+        '行': toNum_(l['行']), '品目コード': l['品目コード'], '品名': l['品名'],
+        '数量': l['数量'] === '' ? '' : toNum_(l['数量']), '単価': l['単価'] === '' ? '' : toNum_(l['単価']),
+        '金額（税抜）': toNum_(l['金額']), '税率(%)': l['税率'] === '' ? '' : toNum_(l['税率']), '摘要': l['備考']
+      });
+    });
+  });
+  var heads = invs.map(function (r) {
+    return {
+      '請求番号': r['請求番号'], '請求日': r['請求日'], '状況': r['状況'], '顧客コード': r['顧客コード'],
+      '顧客名': r['顧客名'], '件名': r['件名'], '明細数': (byNo[String(r['請求番号'])] || []).length,
+      '税抜合計': toNum_(r['税抜合計']), '消費税': toNum_(r['消費税']), '請求金額': toNum_(r['請求金額']), '備考': r['備考']
+    };
+  });
+  return { lines: rows, invoices: heads };
 }
 
 /** 印刷用のHTML（画面側で新しいタブに表示して印刷する） */
