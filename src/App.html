@@ -155,14 +155,29 @@
       $('invSummary').textContent = list.length + '件　合計 ¥' + yen(list.reduce(function (a, r) { return a + num(r['請求金額']); }, 0));
     }
     if (!list.length) { box.innerHTML = '<p class="muted">条件に合う請求書はありません。</p>'; return; }
-    box.innerHTML = list.map(function (r) {
-      return '<div class="card" data-no="' + esc(r['請求番号']) + '">' +
-        '<div class="t">' + esc(r['顧客名']) + (r['件名'] ? ' <span class="muted">' + esc(r['件名']) + '</span>' : '') + '</div>' +
-        '<div class="r amt">¥' + yen(r['請求金額']) + '</div>' +
-        '<div class="muted">No.' + esc(r['請求番号']) + '　' + esc(r['請求日']) + '</div>' +
-        '<div class="r"><span class="badge s-' + esc(r['状況']) + '">' + esc(r['状況']) + '</span></div>' +
-        '</div>';
-    }).join('');
+    var sk = $('fSort').value;
+    function head(label, asc, desc, cls) {
+      var mark = sk === asc ? ' ▲' : sk === desc ? ' ▼' : '';
+      return '<div class="' + cls + (desc || asc ? ' sortable' : '') + '" data-asc="' + (asc || '') + '" data-desc="' + (desc || '') + '">' + label + mark + '</div>';
+    }
+    var custMap = {};
+    S.customers.forEach(function (c) { custMap[c['顧客コード']] = c; });
+    box.innerHTML = '<div class="inv-row inv-head">' +
+      head('請求番号', 'no-asc', 'no-desc', 'c-no') + head('請求日', 'date-asc', 'date-desc', 'c-date') +
+      head('顧客', 'cust-asc', '', 'c-cust') + head('件名', '', '', 'c-subj') +
+      head('状況', 'status-asc', '', 'c-st') + head('金額', 'amt-asc', 'amt-desc', 'c-amt') + '</div>' +
+      list.map(function (r) {
+        var c = custMap[r['顧客コード']] || {};
+        var custLabel = esc(r['顧客名']) + (c['既定件名'] ? '／' + esc(c['既定件名']) : '') + '（' + esc(r['顧客コード']) + '）';
+        return '<div class="inv-row" data-no="' + esc(r['請求番号']) + '">' +
+          '<div class="c-no">' + esc(r['請求番号']) + '</div>' +
+          '<div class="c-date">' + esc(r['請求日']) + '</div>' +
+          '<div class="c-cust">' + custLabel + '</div>' +
+          '<div class="c-subj">' + esc(r['件名']) + '</div>' +
+          '<div class="c-st"><span class="badge s-' + esc(r['状況']) + '">' + esc(r['状況']) + '</span></div>' +
+          '<div class="c-amt">¥' + yen(r['請求金額']) + '</div>' +
+          '</div>';
+      }).join('');
   }
 
   $('statusTabs').addEventListener('click', function (e) {
@@ -181,7 +196,15 @@
     $(id).addEventListener('input', function () { clearTimeout(t); t = setTimeout(loadInvoices, 350); });
   });
   $('invList').addEventListener('click', function (e) {
-    var c = e.target.closest('.card');
+    var h = e.target.closest('.inv-head .sortable');
+    if (h) {
+      var asc = h.getAttribute('data-asc'), desc = h.getAttribute('data-desc');
+      var cur = $('fSort').value;
+      $('fSort').value = (cur === desc || !desc) ? (cur === asc && desc ? desc : asc || desc) : desc;
+      renderInvoices();
+      return;
+    }
+    var c = e.target.closest('.inv-row[data-no]');
     if (c) openInvoice(c.getAttribute('data-no'));
   });
   $('btnNew').addEventListener('click', function () { newInvoice(); });
