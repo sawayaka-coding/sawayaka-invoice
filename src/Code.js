@@ -64,24 +64,19 @@ var DEFAULT_SETTINGS = [
   ['請求番号接頭辞', '', '請求番号の先頭につける文字（通常は空欄）'],
   ['支払期限日数', '', '空欄なら支払期限を入れない。数字なら請求日からの日数、「翌月末」も可'],
   ['請求書タイトル', '請求書', ''],
-  ['挨拶文', '下記の通りご請求申し上げます', ''],
-  ['利用者メール', '', '使ってよいGoogleアカウント（カンマ区切り）。保存すると、この人たちにデータが自動で共有されます']
+  ['挨拶文', '下記の通りご請求申し上げます', '']
 ];
 
 // ===== Web画面 =====
 function doGet(e) {
-  try {
-    checkAccess_();
-  } catch (err) {
-    return HtmlService.createHtmlOutput(
-      '<div style="font-family:sans-serif;padding:24px;line-height:1.7">' +
-      '<h2>' + APP_NAME + '</h2><p>' + String(err.message).replace(/</g, '&lt;') + '</p>' +
-      '<p>ログイン中のアカウント：' + (Session.getActiveUser().getEmail() || '不明') + '</p></div>')
-      .setTitle(APP_NAME)
-      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
-  }
   var params = (e && e.parameter) || {};
   if (params.view === 'print' && params.id) {
+    try {
+      requireLogin_(params.t);
+    } catch (err) {
+      return HtmlService.createHtmlOutput('<p style="font-family:sans-serif;padding:24px">ログインの有効期限が切れています。請求書の画面に戻って、もう一度ログインしてください。</p>')
+        .setTitle(APP_NAME).addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    }
     var t = HtmlService.createTemplateFromFile('Print');
     t.data = buildPrintData_(params.id);
     t.autoPrint = params.autoprint === '1';
@@ -126,7 +121,6 @@ function setup() {
   var add = DEFAULT_SETTINGS.filter(function (r) { return have.indexOf(r[0]) < 0; });
   if (add.length) st.getRange(st.getLastRow() + 1, 1, add.length, 3).setValues(add);
   getPdfFolder_();
-  shareWithUsers_();
   Logger.log('データファイル: ' + ss.getUrl());
   return ss.getUrl();
 }
@@ -165,57 +159,134 @@ function getPdfFolder_() {
   return f;
 }
 
-/**
- * 利用者のチェック。
- * Webアプリは「アクセスしているユーザーとして実行」するので、
- * ①データのスプレッドシートが共有されていない人はそもそも読めない
- * ②さらに自社情報の「利用者メール」に載っている人だけ通す（二重のチェック）
+// ===== ログイン（アプリ内パスワード） =====
+/*
+ * Webアプリは「自分（データの持ち主）として実行／全員がアクセス可」で公開し、
+ * 画面を開いた人には共通パスワードを入力してもらいます。
+ * パスワードは Apps Script の「プロジェクトの設定」→「スクリプト プロパティ」に
+ *   プロパティ：PASSWORD　値：好きなパスワード
+ * を追加すると設定・変更できます（次のアクセス時に暗号化して保存し、元の文字は消します）。
  */
-function checkAccess_() {
-  var map;
+var PROP_PW_PLAIN = 'PASSWORD';
+var PROP_PW_HASH = 'PASSWORD_HASH';
+var PROP_PW_SALT = 'PASSWORD_SALT';
+var PROP_PW_VER = 'PASSWORD_VERSION';
+var PROP_TOKENS = 'LOGIN_TOKENS';
+var LOGIN_DAYS = 30;          // ログインを保持する日数
+var MAX_FAILS = 10;           // 連続失敗の上限
+var LOCK_MINUTES = 15;        // 上限を超えたら待つ時間
+
+function sha256_(text) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+/** スクリプトプロパティに PASSWORD があれば、ハッシュにして保存し直す（パスワード変更時は全員ログアウト） */
+function migratePassword_() {
+  var props = PropertiesService.getScriptProperties();
+  var plain = props.getProperty(PROP_PW_PLAIN);
+  if (plain === null || plain === '') return;
+  var salt = Utilities.getUuid();
+  props.setProperty(PROP_PW_SALT, salt);
+  props.setProperty(PROP_PW_HASH, sha256_(salt + ':' + plain));
+  props.setProperty(PROP_PW_VER, String(Date.now()));
+  props.deleteProperty(PROP_TOKENS);
+  props.deleteProperty(PROP_PW_PLAIN);
+}
+
+function loadTokens_() {
+  var raw = PropertiesService.getScriptProperties().getProperty(PROP_TOKENS);
+  var map = raw ? JSON.parse(raw) : {};
+  var now = Date.now(), changed = false;
+  Object.keys(map).forEach(function (k) { if (map[k] < now) { delete map[k]; changed = true; } });
+  return { map: map, changed: changed };
+}
+
+function saveTokens_(map) {
+  PropertiesService.getScriptProperties().setProperty(PROP_TOKENS, JSON.stringify(map));
+}
+
+/** ログイン：正しければトークン（合言葉）を返す */
+function login(password) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
   try {
-    map = getSettingsMap_();
-  } catch (err) {
-    throw new Error('このアカウントにはデータへのアクセス権がありません。管理者に共有を依頼してください。');
-  }
-  var list = parseEmails_(map['利用者メール']);
-  if (!list.length) return;
-  var me = (Session.getActiveUser().getEmail() || '').toLowerCase();
-  if (!me || list.indexOf(me) < 0) {
-    throw new Error('このアカウント（' + (me || '不明') + '）には利用権限がありません。');
-  }
-}
-
-function parseEmails_(text) {
-  return String(text || '').toLowerCase().split(/[,\s、，;；]+/).filter(function (x) { return x.indexOf('@') > 0; });
-}
-
-/** 利用者メールの人に、データのスプレッドシートとPDFフォルダを「編集者」として共有する */
-function shareWithUsers_() {
-  var list = parseEmails_(getSettingsMap_()['利用者メール']);
-  if (!list.length) return [];
-  var done = [];
-  var file = DriveApp.getFileById(getSs_().getId());
-  var folder = getPdfFolder_();
-  var have = file.getEditors().concat(file.getOwner() ? [file.getOwner()] : [])
-    .map(function (u) { return String(u.getEmail()).toLowerCase(); });
-  list.forEach(function (email) {
-    if (have.indexOf(email) >= 0) return;
-    try {
-      file.addEditor(email);
-      folder.addEditor(email);
-      done.push(email);
-    } catch (err) {
-      Logger.log('共有できませんでした: ' + email + ' ' + err);
+    migratePassword_();
+    var props = PropertiesService.getScriptProperties();
+    var hash = props.getProperty(PROP_PW_HASH), salt = props.getProperty(PROP_PW_SALT);
+    if (!hash) throw new Error('パスワードがまだ設定されていません。管理者に設定を依頼してください。');
+    var cache = CacheService.getScriptCache();
+    var fails = Number(cache.get('LOGIN_FAILS') || 0);
+    if (fails >= MAX_FAILS) throw new Error('パスワードの間違いが続いたため、しばらく（' + LOCK_MINUTES + '分）ログインできません。');
+    if (sha256_(salt + ':' + String(password || '')) !== hash) {
+      cache.put('LOGIN_FAILS', String(fails + 1), LOCK_MINUTES * 60);
+      Utilities.sleep(800);
+      throw new Error('パスワードが違います。');
     }
-  });
-  return done;
+    cache.remove('LOGIN_FAILS');
+    var t = loadTokens_();
+    var token = Utilities.getUuid() + Utilities.getUuid();
+    t.map[token] = Date.now() + LOGIN_DAYS * 24 * 3600 * 1000;
+    saveTokens_(t.map);
+    return token;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
-/** 手動実行用：利用者メールの人に共有する（setup後や利用者を追加したときに実行） */
-function shareData() {
-  var done = shareWithUsers_();
-  Logger.log(done.length ? '共有しました: ' + done.join(', ') : '新しく共有する人はいません');
+function logout(token) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var t = loadTokens_();
+    delete t.map[token];
+    saveTokens_(t.map);
+  } finally {
+    lock.releaseLock();
+  }
+  return true;
+}
+
+/** トークンの確認（すべてのデータ操作の前に呼ぶ） */
+function requireLogin_(token) {
+  migratePassword_();
+  var t = loadTokens_();
+  if (t.changed) saveTokens_(t.map);
+  if (!token || !t.map[token]) {
+    var e = new Error('LOGIN_REQUIRED');
+    throw e;
+  }
+}
+
+/** 画面から呼べる処理の一覧 */
+var API_ = {
+  bootstrap: function () { return apiBootstrap_(); },
+  getSettings: function () { return apiGetSettings_(); },
+  saveSettings: function (rows) { return apiSaveSettings_(rows); },
+  listMaster: function (kind) { return apiListMaster_(kind); },
+  saveMaster: function (kind, obj) { return apiSaveMaster_(kind, obj); },
+  deleteMaster: function (kind, key) { return apiDeleteMaster_(kind, key); },
+  importMaster: function (kind, rows) { return apiImportMaster_(kind, rows); },
+  listInvoices: function (f) { return apiListInvoices_(f); },
+  getInvoice: function (no) { return apiGetInvoice_(no); },
+  saveInvoice: function (inv) { return apiSaveInvoice_(inv); },
+  setStatus: function (no, st) { return apiSetStatus_(no, st); },
+  copyInvoice: function (no) { return apiCopyInvoice_(no); },
+  deleteInvoice: function (no) { return apiDeleteInvoice_(no); },
+  makePdf: function (no) { return apiMakePdf_(no); },
+  calcDueDate: function (d) { return apiCalcDueDate_(d); }
+};
+
+/** 画面からの呼び出し口：api(トークン, 処理名, 引数の配列) */
+function api(token, name, args) {
+  requireLogin_(token);
+  var fn = API_[name];
+  if (!fn) throw new Error('不明な処理: ' + name);
+  return fn.apply(null, args || []);
+}
+
+function userLabel_() {
+  try { return userLabel_() || ''; } catch (err) { return ''; }
 }
 
 // ===== シート読み書きの共通処理 =====
@@ -304,30 +375,25 @@ function getSettingsMap_() {
   return m;
 }
 
-function apiGetSettings() {
-  checkAccess_();
+function apiGetSettings_() {
   return readAll_(SHEETS.settings);
 }
 
-function apiSaveSettings(rows) {
-  checkAccess_();
+function apiSaveSettings_(rows) {
   return withLock_(function () {
     var sh = sheet_(SHEETS.settings);
     var n = sh.getLastRow();
     if (n > 1) sh.getRange(2, 1, n - 1, 3).clearContent();
     var vals = rows.map(function (r) { return [r['項目'], r['値'], r['説明'] || '']; });
     if (vals.length) sh.getRange(2, 1, vals.length, 3).setValues(vals);
-    var shared = [];
-    try { shared = shareWithUsers_(); } catch (err) { Logger.log(err); }
-    return { shared: shared };
+    return true;
   });
 }
 
 // ===== 起動時にまとめて読む =====
-function apiBootstrap() {
-  checkAccess_();
+function apiBootstrap_() {
   return {
-    user: Session.getActiveUser().getEmail(),
+    user: userLabel_(),
     statuses: STATUS_LIST,
     settings: getSettingsMap_(),
     customers: readAll_(SHEETS.customers),
@@ -337,13 +403,11 @@ function apiBootstrap() {
 }
 
 // ===== 顧客マスタ・品目マスタ =====
-function apiListMaster(kind) {
-  checkAccess_();
+function apiListMaster_(kind) {
   return readAll_(masterDef_(kind));
 }
 
-function apiSaveMaster(kind, obj) {
-  checkAccess_();
+function apiSaveMaster_(kind, obj) {
   var def = masterDef_(kind);
   return withLock_(function () {
     if (!String(obj[def.key] || '').trim()) obj[def.key] = nextCode_(def, kind === 'customers' ? 'C' : 'I');
@@ -359,8 +423,7 @@ function apiSaveMaster(kind, obj) {
   });
 }
 
-function apiDeleteMaster(kind, key) {
-  checkAccess_();
+function apiDeleteMaster_(kind, key) {
   var def = masterDef_(kind);
   return withLock_(function () {
     var sh = sheet_(def);
@@ -391,8 +454,7 @@ function nextCode_(def, prefix) {
 }
 
 // ===== 請求書 =====
-function apiListInvoices(filter) {
-  checkAccess_();
+function apiListInvoices_(filter) {
   filter = filter || {};
   var list = readAll_(SHEETS.invoices);
   if (filter.status) list = list.filter(function (r) { return r['状況'] === filter.status; });
@@ -412,8 +474,7 @@ function apiListInvoices(filter) {
   return list;
 }
 
-function apiGetInvoice(no) {
-  checkAccess_();
+function apiGetInvoice_(no) {
   var inv = readAll_(SHEETS.invoices).filter(function (r) { return String(r['請求番号']) === String(no); })[0];
   if (!inv) throw new Error('請求書 ' + no + ' が見つかりません。');
   inv.lines = readLines_(no);
@@ -430,8 +491,7 @@ function readLines_(no) {
  * 請求書の保存（新規・更新）。
  * inv: { 請求番号?, 請求日, 顧客コード, 件名, 支払期限, 状況, 備考, lines:[{日付,品目コード,品名,規格,数量,単位,単価,税率,備考}] }
  */
-function apiSaveInvoice(inv) {
-  checkAccess_();
+function apiSaveInvoice_(inv) {
   return withLock_(function () {
     var isNew = !inv['請求番号'];
     var old = null;
@@ -472,11 +532,11 @@ function apiSaveInvoice(inv) {
       'PDFファイルID': old ? old['PDFファイルID'] : '',
       '作成日時': old ? old['作成日時'] : now,
       '更新日時': now,
-      '更新者': Session.getActiveUser().getEmail()
+      '更新者': userLabel_()
     };
     upsert_(SHEETS.invoices, rec);
     writeLines_(rec['請求番号'], calc.lines);
-    var saved = apiGetInvoice(rec['請求番号']);
+    var saved = apiGetInvoice_(rec['請求番号']);
     return saved;
   });
 }
@@ -568,8 +628,7 @@ function nextInvoiceNo_(dateStr, settings) {
 }
 
 /** 状況の変更（入力中／発行済み／入金済み／取消） */
-function apiSetStatus(no, status) {
-  checkAccess_();
+function apiSetStatus_(no, status) {
   if (STATUS_LIST.indexOf(status) < 0) throw new Error('不明な状況: ' + status);
   return withLock_(function () {
     var sh = sheet_(SHEETS.invoices);
@@ -578,15 +637,14 @@ function apiSetStatus(no, status) {
     if (r < 0) throw new Error('請求書 ' + no + ' が見つかりません。');
     sh.getRange(r, head.indexOf('状況') + 1).setValue(status);
     sh.getRange(r, head.indexOf('更新日時') + 1).setValue(Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss'));
-    sh.getRange(r, head.indexOf('更新者') + 1).setValue(Session.getActiveUser().getEmail());
-    return apiGetInvoice(no);
+    sh.getRange(r, head.indexOf('更新者') + 1).setValue(userLabel_());
+    return apiGetInvoice_(no);
   });
 }
 
 /** 過去の請求書をコピーして新規作成（入力中、今日の日付） */
-function apiCopyInvoice(no) {
-  checkAccess_();
-  var src = apiGetInvoice(no);
+function apiCopyInvoice_(no) {
+  var src = apiGetInvoice_(no);
   var settings = getSettingsMap_();
   var today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
   var copy = {
@@ -604,7 +662,7 @@ function apiCopyInvoice(no) {
       };
     })
   };
-  return apiSaveInvoice(copy);
+  return apiSaveInvoice_(copy);
 }
 
 function calcDueDate_(dateStr, rule) {
@@ -619,14 +677,13 @@ function calcDueDate_(dateStr, rule) {
   return Utilities.formatDate(d, 'Asia/Tokyo', 'yyyy-MM-dd');
 }
 
-function apiCalcDueDate(dateStr) {
+function apiCalcDueDate_(dateStr) {
   return calcDueDate_(dateStr, getSettingsMap_()['支払期限日数']);
 }
 
-function apiDeleteInvoice(no) {
-  checkAccess_();
+function apiDeleteInvoice_(no) {
   return withLock_(function () {
-    var inv = apiGetInvoice(no);
+    var inv = apiGetInvoice_(no);
     if (inv['状況'] !== STATUS.DRAFT) throw new Error('削除できるのは「入力中」の請求書だけです。発行済みは「取消」にしてください。');
     var sh = sheet_(SHEETS.invoices);
     var r = findRow_(sh, headers_(sh).indexOf('請求番号'), no);
@@ -638,7 +695,7 @@ function apiDeleteInvoice(no) {
 
 // ===== 印刷・PDF =====
 function buildPrintData_(no) {
-  var inv = apiGetInvoice(no);
+  var inv = apiGetInvoice_(no);
   var settings = getSettingsMap_();
   var cust = readAll_(SHEETS.customers).filter(function (c) { return c['顧客コード'] === inv['顧客コード']; })[0] || {};
   var calc = calcTotals_(inv.lines, settings);
@@ -646,8 +703,7 @@ function buildPrintData_(no) {
 }
 
 /** PDFを作成して Drive の「さわやか請求書PDF」フォルダに保存し、URLを返す */
-function apiMakePdf(no) {
-  checkAccess_();
+function apiMakePdf_(no) {
   var t = HtmlService.createTemplateFromFile('Print');
   t.data = buildPrintData_(no);
   t.autoPrint = false;
@@ -677,8 +733,7 @@ function apiMakePdf(no) {
  * 品目マスタ／顧客マスタへ、貼り付けた表（1行目見出し）をまとめて取り込みます。
  * rows: 2次元配列。見出し名がマスタの列名と一致する列だけ取り込みます。
  */
-function apiImportMaster(kind, rows) {
-  checkAccess_();
+function apiImportMaster_(kind, rows) {
   var def = masterDef_(kind);
   if (!rows || rows.length < 2) throw new Error('取り込むデータがありません（1行目は見出し）。');
   return withLock_(function () {

@@ -142,6 +142,7 @@
       <button data-view="customers">顧客</button>
       <button data-view="items">品目</button>
       <button data-view="settings">自社情報</button>
+      <button id="btnLogout" title="ログアウト">ログアウト</button>
     </nav>
   </header>
 
@@ -255,6 +256,19 @@
     </div>
   </div>
 
+  <!-- ログイン画面 -->
+  <div id="loginBox" class="modal hidden">
+    <div class="modal-box" style="max-width:380px;margin-top:10vh">
+      <h3>さわやか請求書　ログイン</h3>
+      <form id="loginForm" class="form" autocomplete="on">
+        <input type="text" name="username" value="sawayaka" autocomplete="username" hidden>
+        <label>パスワード<input type="password" id="loginPw" autocomplete="current-password" required></label>
+        <div class="actions"><button class="primary" type="submit">ログイン</button></div>
+        <p class="muted" id="loginMsg"></p>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <div id="busy" class="busy hidden"><div class="spinner"></div></div>
 
@@ -268,11 +282,66 @@
   var S = { boot: null, customers: [], items: [], invoices: [], current: null, dirty: false };
   var $ = function (id) { return document.getElementById(id); };
 
+  // ===== ログイン =====
+  var TOKEN_KEY = 'sawayaka_invoice_token';
+  var token = '';
+  try { token = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { token = ''; }
+  var loginWaiters = [];
+
+  function showLogin(msg) {
+    $('loginMsg').textContent = msg || '';
+    $('loginBox').classList.remove('hidden');
+    setTimeout(function () { $('loginPw').focus(); }, 50);
+  }
+  function waitLogin(msg) {
+    showLogin(msg);
+    return new Promise(function (resolve) { loginWaiters.push(resolve); });
+  }
+  $('loginForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var pw = $('loginPw').value;
+    $('loginMsg').textContent = '確認中…';
+    google.script.run
+      .withSuccessHandler(function (t) {
+        token = t;
+        try { localStorage.setItem(TOKEN_KEY, t); } catch (err) { /* 保存できない端末ではこの画面を開いている間だけ有効 */ }
+        $('loginPw').value = '';
+        $('loginBox').classList.add('hidden');
+        var w = loginWaiters; loginWaiters = [];
+        w.forEach(function (f) { f(); });
+      })
+      .withFailureHandler(function (err) { $('loginMsg').textContent = (err && err.message) || String(err); })
+      .login(pw);
+  });
+  $('btnLogout').addEventListener('click', function () {
+    if (!confirm('ログアウトしますか？')) return;
+    var t = token;
+    token = '';
+    try { localStorage.removeItem(TOKEN_KEY); } catch (err) { /* 無視 */ }
+    google.script.run.logout(t);
+    showLogin('ログアウトしました。');
+  });
+
+  // サーバーの処理を呼ぶ（ログインが切れていたらログイン画面を出して、ログイン後にやり直す）
   function call(fn) {
     var args = Array.prototype.slice.call(arguments, 1);
-    return new Promise(function (resolve, reject) {
-      var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
-      r[fn].apply(r, args);
+    var name = fn.replace(/^api/, '');
+    name = name.charAt(0).toLowerCase() + name.slice(1);
+    function once() {
+      return new Promise(function (resolve, reject) {
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).api(token, name, args);
+      });
+    }
+    return once().catch(function (err) {
+      if (err && String(err.message).indexOf('LOGIN_REQUIRED') >= 0) {
+        var wasBusy = busyCount > 0;
+        if (wasBusy) $('busy').classList.add('hidden');
+        return waitLogin(token ? 'ログインの有効期限が切れました。もう一度ログインしてください。' : '').then(function () {
+          if (busyCount > 0) $('busy').classList.remove('hidden');
+          return once();
+        });
+      }
+      throw err;
     });
   }
   var busyCount = 0;
@@ -318,13 +387,13 @@
     if (view !== 'edit') S.dirty = false;
     document.querySelectorAll('.view').forEach(function (v) { v.classList.add('hidden'); });
     $('view-' + view).classList.remove('hidden');
-    document.querySelectorAll('#nav button').forEach(function (b) {
+    document.querySelectorAll('#nav button[data-view]').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-view') === view || (view === 'edit' && b.getAttribute('data-view') === 'list'));
     });
     window.scrollTo(0, 0);
     return true;
   }
-  document.querySelectorAll('#nav button').forEach(function (b) {
+  document.querySelectorAll('#nav button[data-view]').forEach(function (b) {
     b.addEventListener('click', function () {
       var v = b.getAttribute('data-view');
       if (!show(v)) return;
@@ -747,7 +816,7 @@
   $('btnPrint').addEventListener('click', function () {
     var w = window.open('', '_blank');
     ensureSaved().then(function (inv) {
-      var url = APP_URL + '?view=print&autoprint=1&id=' + encodeURIComponent(inv['請求番号']);
+      var url = APP_URL + '?view=print&autoprint=1&id=' + encodeURIComponent(inv['請求番号']) + '&t=' + encodeURIComponent(token);
       if (w) w.location.href = url; else window.open(url, '_blank');
     }).catch(function () { if (w) w.close(); });
   });
@@ -940,7 +1009,7 @@
     });
     run('apiSaveSettings', settingsRows).then(function (r) {
       settingsRows.forEach(function (r) { S.boot.settings[r['項目']] = r['値']; });
-      toast('保存しました' + (r && r.shared && r.shared.length ? '（' + r.shared.join('、') + ' にデータを共有しました）' : ''));
+      toast('保存しました');
     });
   });
 
