@@ -13,6 +13,10 @@
   .hidden { display: none !important; }
   input:disabled, select:disabled, textarea:disabled { background: #f1f3f1; color: #333; opacity: 1; -webkit-text-fill-color: #333; }
   #view-edit.readonly .f-ops { visibility: hidden; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; padding-bottom: 2px; }
+  .chips button { border-radius: 18px; min-height: 34px; padding: 4px 12px; font-size: 14px; }
+  .chips button.on { background: var(--g); color: #fff; border-color: var(--g); }
+  .chips .cnt { display: inline-block; margin-left: 4px; font-size: 12px; opacity: .8; }
   .notice { background: #eef5ff; border: 1px solid #c9dcf5; color: #0b4f8a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; }
 
@@ -28,7 +32,7 @@
 
   .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .toolbar input[type=search] { flex: 1 1 180px; width: auto; }
-  .toolbar select, .toolbar input[type=month] { width: auto; flex: 0 1 160px; }
+  .toolbar select, .toolbar input[type=month] { width: auto; flex: 1 1 150px; min-width: 0; max-width: 100%; }
 
   .cards { display: grid; gap: 8px; }
   .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }

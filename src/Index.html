@@ -22,11 +22,21 @@
       <div class="toolbar">
         <button class="primary" id="btnNew">＋ 新規作成</button>
         <input type="search" id="fQ" placeholder="番号・顧客・件名で検索">
-        <select id="fStatus"><option value="">すべての状況</option></select>
         <select id="fCustomer"><option value="">すべての顧客</option></select>
         <input type="month" id="fMonth" title="請求月">
+        <select id="fSort" title="並べ替え">
+          <option value="date-desc">請求日：新しい順</option>
+          <option value="date-asc">請求日：古い順</option>
+          <option value="no-desc">請求番号：大きい順</option>
+          <option value="no-asc">請求番号：小さい順</option>
+          <option value="cust-asc">顧客名順</option>
+          <option value="amt-desc">金額：大きい順</option>
+          <option value="amt-asc">金額：小さい順</option>
+          <option value="status-asc">状況順</option>
+        </select>
         <button id="btnClear" class="link">条件をクリア</button>
       </div>
+      <div id="statusTabs" class="chips"></div>
       <div id="invSummary" class="muted" style="margin-bottom:6px"></div>
       <div id="invList" class="cards"></div>
     </section>
