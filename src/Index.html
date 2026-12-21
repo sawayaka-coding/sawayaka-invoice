@@ -23,8 +23,11 @@
         <button class="primary" id="btnNew">＋ 新規作成</button>
         <input type="search" id="fQ" placeholder="番号・顧客・件名で検索">
         <select id="fStatus"><option value="">すべての状況</option></select>
+        <select id="fCustomer"><option value="">すべての顧客</option></select>
         <input type="month" id="fMonth" title="請求月">
+        <button id="btnClear" class="link">条件をクリア</button>
       </div>
+      <div id="invSummary" class="muted" style="margin-bottom:6px"></div>
       <div id="invList" class="cards"></div>
     </section>
 
@@ -35,6 +38,7 @@
         <h2 id="editTitle">新規請求書</h2>
         <span id="editStatus" class="badge"></span>
       </div>
+      <div id="readonlyNote" class="notice hidden"></div>
       <div class="form grid2">
         <label>請求日<input type="date" id="eDate"></label>
         <label>お支払期限<input type="date" id="eDue"></label>

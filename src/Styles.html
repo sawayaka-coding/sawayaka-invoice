@@ -11,6 +11,9 @@
   button.link { border: 0; background: none; color: var(--g); padding: 4px 0; }
   button:disabled { opacity: .45; cursor: default; }
   .hidden { display: none !important; }
+  input:disabled, select:disabled, textarea:disabled { background: #f1f3f1; color: #333; opacity: 1; -webkit-text-fill-color: #333; }
+  #view-edit.readonly .f-ops { visibility: hidden; }
+  .notice { background: #eef5ff; border: 1px solid #c9dcf5; color: #0b4f8a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; }
 
   .topbar { position: sticky; top: 0; z-index: 5; background: var(--g); color: #fff; display: flex; align-items: center; gap: 12px; padding: 6px 12px; flex-wrap: wrap; }

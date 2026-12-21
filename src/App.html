@@ -86,20 +86,31 @@
       $('btnStatus').insertAdjacentHTML('beforeend', opts);
       $('dataLink').href = b.dataUrl;
       refreshItemList();
+      refreshCustomerFilter();
       loadInvoices();
       if (!b.settings['会社名']) toast('最初に「自社情報」で会社名などを登録してください。');
     });
   }
 
   // ===== 請求書一覧 =====
+  function refreshCustomerFilter() {
+    var cur = $('fCustomer').value;
+    $('fCustomer').innerHTML = '<option value="">すべての顧客</option>' + S.customers.map(function (c) {
+      return '<option value="' + esc(c['顧客コード']) + '">' + esc(c['顧客名']) + (c['既定件名'] ? '／' + esc(c['既定件名']) : '') + '</option>';
+    }).join('');
+    $('fCustomer').value = cur;
+  }
+
   function loadInvoices() {
-    var f = { q: $('fQ').value, status: $('fStatus').value };
+    var f = { q: $('fQ').value, status: $('fStatus').value, customer: $('fCustomer').value };
     var m = $('fMonth').value;
     if (m) { f.from = m + '-01'; f.to = m + '-31'; }
     return run('apiListInvoices', f).then(function (list) {
       S.invoices = list;
       var box = $('invList');
-      if (!list.length) { box.innerHTML = '<p class="muted">請求書はまだありません。「＋ 新規作成」から作成してください。</p>'; return; }
+      var sum = list.filter(function (r) { return r['状況'] !== '取消'; }).reduce(function (a, r) { return a + num(r['請求金額']); }, 0);
+      $('invSummary').textContent = list.length ? list.length + '件　合計 ¥' + yen(sum) + '（取消を除く）' : '';
+      if (!list.length) { box.innerHTML = '<p class="muted">条件に合う請求書はありません。</p>'; return; }
       box.innerHTML = list.map(function (r) {
         return '<div class="card" data-no="' + esc(r['請求番号']) + '">' +
           '<div class="t">' + esc(r['顧客名']) + '</div>' +
@@ -110,7 +121,11 @@
       }).join('');
     });
   }
-  ['fQ', 'fStatus', 'fMonth'].forEach(function (id) {
+  $('btnClear').addEventListener('click', function () {
+    $('fQ').value = ''; $('fStatus').value = ''; $('fCustomer').value = ''; $('fMonth').value = '';
+    loadInvoices();
+  });
+  ['fQ', 'fStatus', 'fCustomer', 'fMonth'].forEach(function (id) {
     var t;
     $(id).addEventListener('input', function () { clearTimeout(t); t = setTimeout(loadInvoices, 350); });
   });
@@ -177,6 +192,17 @@
     $('btnStatus').disabled = !saved;
     $('btnStatus').value = '';
     $('btnDelete').disabled = !(saved && inv['状況'] === '入力中');
+    $('btnDelete').classList.toggle('hidden', saved && inv['状況'] !== '入力中');
+    $('btnSave').classList.toggle('hidden', !ed);
+    $('btnIssue').classList.toggle('hidden', !ed);
+    $('btnAddLine').classList.toggle('hidden', !ed);
+    $('view-edit').classList.toggle('readonly', !ed);
+    var note = $('readonlyNote');
+    if (ed) { note.classList.add('hidden'); }
+    else {
+      note.classList.remove('hidden');
+      note.textContent = '「' + inv['状況'] + '」の請求書です（照会のみ）。直す場合は「状況を変更…」で「入力中」に戻してください。印刷・PDF・コピーはこのままできます。';
+    }
     recalc();
   }
 
@@ -520,6 +546,7 @@
         closeModal();
         renderMaster(kind);
         if (kind === 'items') refreshItemList();
+        if (kind === 'customers') refreshCustomerFilter();
         if (kind === 'customers' && S.current) {
           var sel = $('eCustomer').value;
           $('eCustomer').innerHTML = customerOptions(sel);
