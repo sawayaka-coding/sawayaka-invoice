@@ -309,6 +309,11 @@ function apiDeleteMaster(kind, key) {
   });
 }
 
+function nameKey_(kind, r) {
+  if (kind === 'items') return String(r['品名'] || '').trim() + '|' + String(r['規格'] || '').trim();
+  return String(r['顧客名'] || '').trim();
+}
+
 function masterDef_(kind) {
   if (kind === 'customers') return SHEETS.customers;
   if (kind === 'items') return SHEETS.items;
@@ -627,10 +632,16 @@ function apiImportMaster(kind, rows) {
       var m = String(r[def.key]).match(/(\d+)$/);
       if (m) max = Math.max(max, parseInt(m[1], 10));
     });
+    // コードが無い行は、品名（＋規格）または顧客名が同じ既存データを上書きする（再取り込みで重複させない）
+    var byName = {};
+    existing.forEach(function (r) { byName[nameKey_(kind, r)] = r[def.key]; });
     rows.slice(1).forEach(function (r) {
       if (r.join('').trim() === '') return;
       var o = {};
-      head.forEach(function (h, i) { o[h] = r[i]; });
+      head.forEach(function (h, i) { if (h) o[h] = typeof r[i] === 'string' ? r[i].trim() : r[i]; });
+      if (!String(o[def.key] || '').trim() && byName[nameKey_(kind, o)]) o[def.key] = byName[nameKey_(kind, o)];
+      if (kind === 'items' && !String(o['品名'] || '').trim()) return;
+      if (kind === 'customers' && !String(o['顧客名'] || '').trim()) return;
       if (!String(o[def.key] || '').trim()) {
         max++;
         o[def.key] = prefix + ('0000' + max).slice(-4);
@@ -638,6 +649,7 @@ function apiImportMaster(kind, rows) {
       if (kind === 'items') o['単価'] = toNum_(o['単価']);
       if (!o['有効']) o['有効'] = '有効';
       upsert_(def, o);
+      byName[nameKey_(kind, o)] = o[def.key];
       count++;
     });
     return { count: count, list: readAll_(def) };
