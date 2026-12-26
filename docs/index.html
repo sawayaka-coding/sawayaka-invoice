@@ -157,6 +157,21 @@
   }
   .lines-head { display: none; grid-template-columns: minmax(160px,3fr) 72px 96px 72px 100px minmax(90px,1.2fr) 120px; gap: 6px; font-size: 12px; color: var(--muted); padding: 0 9px 4px; }
 
+  /* 税区分（税抜/税込）の欄。サーバー側が対応しているときだけ出す */
+  .line .f-tax { display: none; }
+  .line .f-amount small { display: block; font-size: 11px; font-weight: normal; color: var(--muted); }
+  .taxon .line { grid-template-columns: repeat(12, 1fr); }
+  .taxon .line .f-tax { display: block; }
+  .taxon .line .f-name { grid-column: span 12; }
+  .taxon .line .f-qty, .taxon .line .f-price, .taxon .line .f-tax, .taxon .line .f-rate { grid-column: span 3; }
+  .taxon .line .f-amount, .taxon .line .f-note, .taxon .line .f-ops { grid-column: span 4; }
+  @media (max-width: 799px) {
+    .taxon .line input, .taxon .line select { padding: 6px; }
+  }
+  @media (min-width: 800px) {
+    .taxon .line, .taxon .lines-head { grid-template-columns: minmax(150px,3fr) 64px 92px 76px 72px 104px minmax(80px,1.2fr) 116px; }
+  }
+
   .row-actions { margin: 4px 0 12px; }
   .totals { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
   .totals table { width: 100%; border-collapse: collapse; }
@@ -671,8 +686,13 @@
           if (!data.lines.length && !data.invoices.length) { toast('条件に合う請求書がありません', true); return; }
           var wb = X.utils.book_new();
           var cols1 = ['請求番号', '請求日', '状況', '顧客コード', '顧客名', '件名', '行', '品目コード', '品名', '数量', '単価', '金額（税抜）', '税率(%)', '摘要'];
+          var wch1 = [8, 11, 8, 9, 26, 22, 5, 9, 32, 7, 9, 11, 7, 14];
+          if (taxOn()) {
+            cols1.splice(11, 1, '税区分', '金額（税抜）', '金額（税込）');
+            wch1.splice(11, 1, 7, 11, 11);
+          }
           var ws1 = X.utils.json_to_sheet(data.lines, { header: cols1 });
-          ws1['!cols'] = [8, 11, 8, 9, 26, 22, 5, 9, 32, 7, 9, 11, 7, 14].map(function (w) { return { wch: w }; });
+          ws1['!cols'] = wch1.map(function (w) { return { wch: w }; });
           X.utils.book_append_sheet(wb, ws1, '請求明細');
           var cols2 = ['請求番号', '請求日', '状況', '顧客コード', '顧客名', '件名', '明細数', '税抜合計', '消費税', '請求金額', '備考'];
           var ws2 = X.utils.json_to_sheet(data.invoices, { header: cols2 });
@@ -864,7 +884,8 @@
     $('eSubject').value = inv['件名'] || '';
     $('eNote').value = inv['備考'] || '';
     $('eCopyFrom').textContent = inv['コピー元'] ? 'コピー元：' + inv['コピー元'] : '';
-    $('lines').innerHTML = '<div class="lines-head"><div>品名</div><div style="text-align:right">数量</div><div style="text-align:right">単価</div><div>税率</div><div style="text-align:right">金額（税抜）</div><div>摘要</div><div></div></div>';
+    $('lines').classList.toggle('taxon', taxOn());
+    $('lines').innerHTML = '<div class="lines-head"><div>品名</div><div style="text-align:right">数量</div><div style="text-align:right">単価</div>' + (taxOn() ? '<div>税区分</div>' : '') + '<div>税率</div><div style="text-align:right" id="amtHead">金額（税抜）</div><div>摘要</div><div></div></div>';
     (inv.lines || []).forEach(function (l) { addLine(l); });
     var ed = editable();
     document.querySelectorAll('#view-edit input, #view-edit select, #view-edit textarea').forEach(function (x) {
@@ -903,6 +924,39 @@
     }).join('');
   }
 
+  // ===== 税区分（単価・金額が税抜か税込か。空欄は税抜） =====
+  // Apps Script 側が対応版になるまでは欄を出さず、今までどおり税抜だけで動かす
+  function taxOn() { return !!(S.boot && S.boot.features && S.boot.features.taxIncl); }
+  function taxClass(v) { return String(v || '').trim() === '税込' ? '税込' : '税抜'; }
+  function customerTax() {
+    var c = S.customers.filter(function (x) { return x['顧客コード'] === $('eCustomer').value; })[0];
+    return taxOn() && c ? taxClass(c['税区分']) : '税抜';
+  }
+  function lineRate(v) { return v === '' || v === undefined || v === null ? num(S.boot.settings['標準税率'] || 10) : num(v); }
+  // 品目マスタの単価（税抜）を、行の税区分に合わせた単価にする。円単位の単価は円未満を四捨五入、銭のある単価は小数2桁まで
+  function masterPrice(it, tax, rate) {
+    var p = it['単価'];
+    if (tax !== '税込' || p === '' || p === undefined) return p;
+    p = num(p);
+    return p % 1 ? Math.round(p * (100 + rate)) / 100 : toIncl(p, rate);
+  }
+  // 行の税区分・税率を変えたとき、単価がマスタの値のままなら換算し直す（手入力の単価は変えない）
+  function applyTax(row, tax) {
+    var sel = row.querySelector('[data-k=税区分]');
+    if (tax) sel.value = tax;
+    var rate = num(row.querySelector('[data-k=税率]').value);
+    var it = S.items.filter(function (x) { return x['品目コード'] === row.dataset.code; })[0];
+    var price = row.querySelector('[data-k=単価]');
+    if (row.dataset.code && it && price.value !== '' && num(price.value) === num(masterPrice(it, row.dataset.tax, num(row.dataset.rate)))) {
+      price.value = masterPrice(it, sel.value, rate);
+    }
+    rememberTax(row);
+  }
+  function rememberTax(row) {
+    row.dataset.tax = row.querySelector('[data-k=税区分]').value;
+    row.dataset.rate = row.querySelector('[data-k=税率]').value;
+  }
+
   function addLine(l) {
     l = l || {};
     var row = el(
@@ -911,6 +965,9 @@
       '<input class="f-name" type="text" autocomplete="off" autocorrect="off" spellcheck="false" data-k="品名" placeholder="品名（入力すると候補が出ます）" value="' + esc(l['品名']) + '">' +
       '<input class="f-qty num" type="text" inputmode="decimal" data-k="数量" placeholder="数量" value="' + esc(l['数量']) + '">' +
       '<input class="f-price num" type="text" inputmode="decimal" data-k="単価" placeholder="単価" value="' + esc(l['単価']) + '">' +
+      '<select class="f-tax" data-k="税区分" title="単価・金額が税抜か税込か">' + ['税抜', '税込'].map(function (t) {
+        return '<option' + (t === taxClass(l['税区分']) ? ' selected' : '') + '>' + t + '</option>';
+      }).join('') + '</select>' +
       '<select class="f-rate" data-k="税率" title="税率">' + rateOptions(l['税率']) + '</select>' +
       '<div class="f-amount">¥0</div>' +
       '<input class="f-note" type="text" data-k="備考" placeholder="摘要" value="' + esc(l['備考']) + '">' +
@@ -919,6 +976,7 @@
     row.dataset.code = l['品目コード'] || '';
     // 隠し項目（規格・単位・日付）は保持だけする
     row.dataset.extra = JSON.stringify({ '規格': l['規格'] || '', '単位': l['単位'] || '', '日付': l['日付'] || '' });
+    rememberTax(row);
     $('lines').appendChild(row);
     numberLines();
     updateRegButton(row);
@@ -971,11 +1029,12 @@
     sug.row = row; sug.input = input; sug.idx = -1;
     sug.list = searchItems(input.value);
     var box = $('suggest');
+    var tax = row.querySelector('[data-k=税区分]').value;
     if (!sug.list.length) {
       box.innerHTML = '<div class="empty">品目マスタに見つかりません。そのまま入力すれば手入力の品目になります。</div>';
     } else {
       box.innerHTML = sug.list.map(function (it, i) {
-        return '<div class="opt" data-i="' + i + '"><span>' + esc(itemKey(it)) + '</span><span class="p">¥' + yen(it['単価']) + (it['単位'] ? '/' + esc(it['単位']) : '') + '</span></div>';
+        return '<div class="opt" data-i="' + i + '"><span>' + esc(itemKey(it)) + '</span><span class="p">' + (tax === '税込' ? '税込 ' : '') + '¥' + yen(masterPrice(it, tax, lineRate(it['税率']))) + (it['単位'] ? '/' + esc(it['単位']) : '') + '</span></div>';
       }).join('');
     }
     placeSuggest();
@@ -1034,8 +1093,9 @@
     row.dataset.code = it['品目コード'];
     row.querySelector('[data-k=品名]').value = it['品名'];
     row.dataset.extra = JSON.stringify({ '規格': it['規格'] || '', '単位': it['単位'] || '', '日付': '' });
-    row.querySelector('[data-k=単価]').value = it['単価'];
     if (it['税率'] !== '' && it['税率'] !== undefined) row.querySelector('[data-k=税率]').innerHTML = rateOptions(it['税率']);
+    rememberTax(row);
+    row.querySelector('[data-k=単価]').value = masterPrice(it, row.dataset.tax, num(row.dataset.rate));
     var q = row.querySelector('[data-k=数量]');
     if (!q.value) q.value = 1;
     updateRegButton(row);
@@ -1069,6 +1129,7 @@
       var it = findItem(e.target.value);
       if (it) applyItem(row, it);
     }
+    if (/^税(区分|率)$/.test(e.target.getAttribute('data-k'))) { applyTax(row); S.dirty = true; }
     recalc();
   });
   $('lines').addEventListener('click', function (e) {
@@ -1078,7 +1139,9 @@
       row.remove(); numberLines(); recalc(); S.dirty = true;
     } else if (e.target.classList.contains('reg')) {
       var l = readLine(row);
-      openMasterForm('items', { '品名': l['品名'], '規格': l['規格'], '単位': l['単位'], '単価': l['単価'], '税率': l['税率'] }, function (saved) {
+      // 品目マスタの単価は税抜なので、税込の行は税抜に戻して登録する
+      var price = l['税区分'] === '税込' && l['単価'] !== '' ? Math.round(num(l['単価']) * 100 / (100 + num(l['税率']))) : l['単価'];
+      openMasterForm('items', { '品名': l['品名'], '規格': l['規格'], '単位': l['単位'], '単価': price, '税率': l['税率'] }, function (saved) {
         var it = S.items.filter(function (x) { return x['品名'] === l['品名'] && String(x['規格'] || '') === String(l['規格'] || ''); }).pop();
         if (it) { row.dataset.code = it['品目コード']; updateRegButton(row); S.dirty = true; }
       });
@@ -1087,13 +1150,14 @@
   $('btnAddLine').addEventListener('click', function () {
     var rows = document.querySelectorAll('#lines .line');
     var prevNote = rows.length ? rows[rows.length - 1].querySelector('[data-k=備考]').value : '';
-    var r = addLine({ '備考': prevNote });
+    var r = addLine({ '備考': prevNote, '税区分': customerTax() });
     S.dirty = true;
     r.querySelector('[data-k=品名]').focus();
   });
   $('eCustomer').addEventListener('change', function () {
     var c = S.customers.filter(function (x) { return x['顧客コード'] === $('eCustomer').value; })[0];
     if (c && c['既定件名'] && (!$('eSubject').value || confirm('件名を「' + c['既定件名'] + '」にしますか？'))) $('eSubject').value = c['既定件名'];
+    applyCustomerTax();
   });
   ['eDate', 'eDue', 'eCustomer', 'eSubject', 'eNote'].forEach(function (id) {
     $(id).addEventListener('input', function () { S.dirty = true; });
@@ -1102,6 +1166,19 @@
     if (!$('eDate').value) return;
     call('apiCalcDueDate', $('eDate').value).then(function (due) { if (due) $('eDue').value = due; });
   });
+
+  // 顧客の税区分を明細に反映する。入力済みの行は確認してから変える
+  function applyCustomerTax() {
+    if (!taxOn() || !$('eCustomer').value) return;
+    var tax = customerTax();
+    var rows = Array.prototype.filter.call(document.querySelectorAll('#lines .line'), function (r) { return readLine(r)['税区分'] !== tax; });
+    var filled = rows.filter(function (r) { return !isBlankLine(readLine(r)); });
+    if (filled.length && !confirm('この顧客は「' + tax + '」です。入力済みの明細も「' + tax + '」に変えますか？\n（マスタから入れた単価は換算し、手入力の単価は数字を変えません）')) {
+      rows = rows.filter(function (r) { return filled.indexOf(r) < 0; });
+    }
+    rows.forEach(function (r) { applyTax(r, tax); });
+    recalc();
+  }
 
   function readLine(row) {
     var o = { '品目コード': row.dataset.code || '' };
@@ -1114,28 +1191,57 @@
     return Array.prototype.map.call(document.querySelectorAll('#lines .line'), readLine);
   }
 
-  // サーバーと同じ計算（税率ごとに合計して端数処理）
-  function recalc() {
-    var mode = S.boot ? S.boot.settings['端数処理'] : '切り捨て';
+  // 保存のときにサーバーが捨てる空行
+  function isBlankLine(l) { return !l['品名'] && !num(l['単価']); }
+
+  function toIncl(amount, rate) {
+    var v = Math.round(Math.abs(amount) * (100 + rate) / 100);
+    return amount < 0 ? -v : v;
+  }
+
+  // サーバー（Code.js の calcTotals_）と同じ計算。税率ごとに合計して1回だけ端数処理する。
+  // 税込の行が1つでもあれば、税抜の行を税込に換算してそろえ、税込合計から消費税を逆算する
+  function calcTotals(lines, round) {
+    var act = lines.filter(function (l) { return !isBlankLine(l); });
+    var n = act.filter(function (l) { return l['税区分'] === '税込'; }).length;
+    var mode = !n ? 'excl' : n === act.length ? 'incl' : 'mixed';
     var byRate = {};
-    document.querySelectorAll('#lines .line').forEach(function (row) {
-      var l = readLine(row);
-      var amt = Math.round(num(l['数量']) * num(l['単価']));
-      row.querySelector('.f-amount').textContent = '¥' + yen(amt);
-      var r = num(l['税率']);
-      byRate[r] = (byRate[r] || 0) + amt;
+    var out = lines.map(function (l) {
+      var amt = Math.round(num(l['数量']) * num(l['単価'])), r = num(l['税率']);
+      var incl = l['税区分'] === '税込' ? amt : toIncl(amt, r);
+      byRate[r] = (byRate[r] || 0) + (mode === 'excl' ? amt : incl);
+      return { amount: amt, incl: incl };
     });
-    var sub = 0, tax = 0, rows = '';
-    Object.keys(byRate).sort(function (a, b) { return b - a; }).forEach(function (r) {
-      var base = byRate[r], v = base * num(r) / 100;
-      var t = mode === '四捨五入' ? Math.round(v) : mode === '切り上げ' ? Math.ceil(v - 1e-9) : Math.floor(v + 1e-9);
-      sub += base; tax += t;
-      rows += '<tr><td class="muted">' + r + '%対象 ¥' + yen(base) + '　消費税</td><td>¥' + yen(t) + '</td></tr>';
+    var sub = 0, tax = 0;
+    var breakdown = Object.keys(byRate).sort(function (a, b) { return b - a; }).map(function (k) {
+      var r = num(k), sum = byRate[k];
+      var v = mode === 'excl' ? sum * r / 100 : sum * r / (100 + r);
+      var t = round === '四捨五入' ? Math.round(v) : round === '切り上げ' ? Math.ceil(v - 1e-9) : Math.floor(v + 1e-9);
+      sub += mode === 'excl' ? sum : sum - t;
+      tax += t;
+      return { rate: r, sum: sum, tax: t };
     });
-    $('totals').innerHTML = '<table>' +
-      '<tr><td>小計（税抜）</td><td>¥' + yen(sub) + '</td></tr>' + rows +
-      '<tr><td>消費税</td><td>¥' + yen(tax) + '</td></tr>' +
-      '<tr class="grand"><td>ご請求金額</td><td>¥' + yen(sub + tax) + '</td></tr></table>';
+    return { mode: mode, lines: out, breakdown: breakdown, subtotal: sub, tax: tax, total: sub + tax };
+  }
+
+  function recalc() {
+    var rows = document.querySelectorAll('#lines .line');
+    var lines = readLines();
+    var c = calcTotals(lines, S.boot ? S.boot.settings['端数処理'] : '切り捨て');
+    rows.forEach(function (row, i) {
+      var note = c.mode === 'excl' ? '' : lines[i]['税区分'] === '税込' ? '税込' : '税抜／税込 ¥' + yen(c.lines[i].incl);
+      row.querySelector('.f-amount').innerHTML = '¥' + yen(c.lines[i].amount) + (note && !isBlankLine(lines[i]) ? '<small>' + note + '</small>' : '');
+    });
+    var head = $('amtHead');
+    if (head) head.textContent = c.mode === 'excl' ? '金額（税抜）' : c.mode === 'incl' ? '金額（税込）' : '金額';
+    var tr = function (label, v, cls) { return '<tr' + (cls ? ' class="' + cls + '"' : '') + '>' + label + '<td>¥' + yen(v) + '</td></tr>'; };
+    var byRate = c.breakdown.map(function (b) {
+      return tr('<td class="muted">' + b.rate + '%対象' + (c.mode === 'excl' ? '' : '（税込）') + ' ¥' + yen(b.sum) + '　' + (c.mode === 'excl' ? '' : 'うち') + '消費税</td>', b.tax);
+    }).join('');
+    $('totals').innerHTML = '<table>' + (c.mode === 'excl'
+      ? tr('<td>小計（税抜）</td>', c.subtotal) + byRate + tr('<td>消費税</td>', c.tax)
+      : byRate + tr('<td>税抜金額</td>', c.subtotal) + tr('<td>消費税</td>', c.tax)) +
+      tr('<td>ご請求金額</td>', c.total, 'grand') + '</table>';
   }
 
   function collect() {
@@ -1279,11 +1385,11 @@
         ['既定件名', 'text', '請求書の件名に自動で入る（例：飛鳥Ⅲホテル部）'],
         ['郵便番号', 'text'], ['住所1', 'text'], ['住所2', 'text'], ['部署', 'text'], ['担当者', 'text'],
         ['電話', 'tel'], ['FAX', 'tel'], ['メール', 'text', '請求書の送信先（複数はカンマ区切り）'], ['締日', 'text', '例：末日／20日'],
-        ['支払条件', 'text', '例：翌月末払い'], ['備考', 'text'], ['有効', 'select', ['有効', '無効']]
+        ['支払条件', 'text', '例：翌月末払い'], ['税区分', 'select', ['税抜', '税込'], '明細の初期値'], ['備考', 'text'], ['有効', 'select', ['有効', '無効']]
       ],
       line: function (c) {
         return '<div class="t">' + esc(c['顧客名']) + ' <span class="muted">' + esc(c['敬称']) + '</span></div>' +
-          '<div class="r muted">' + esc(c['顧客コード']) + '</div>' +
+          '<div class="r muted">' + (taxOn() && taxClass(c['税区分']) === '税込' ? '税込　' : '') + esc(c['顧客コード']) + '</div>' +
           (c['既定件名'] ? '<div>件名：' + esc(c['既定件名']) + '</div><div></div>' : '') +
           '<div class="muted">' + esc([c['住所1'], c['担当者'], c['電話']].filter(String).join('　')) + '</div><div></div>';
       }
@@ -1292,7 +1398,7 @@
       title: '品目', key: '品目コード',
       fields: [
         ['品目コード', 'text', '空欄なら自動採番'], ['品名', 'text'], ['規格', 'text'], ['単位', 'text', '例：個・式・kg'],
-        ['単価', 'number'], ['税率', 'select', ['10', '8', '0']], ['分類', 'text'], ['備考', 'text'], ['有効', 'select', ['有効', '無効']]
+        ['単価', 'number', '', '税抜'], ['税率', 'select', ['10', '8', '0']], ['分類', 'text'], ['備考', 'text'], ['有効', 'select', ['有効', '無効']]
       ],
       line: function (it) {
         return '<div class="t">' + esc(it['品名']) + (it['規格'] ? ' <span class="muted">' + esc(it['規格']) + '</span>' : '') + '</div>' +
@@ -1301,6 +1407,10 @@
       }
     }
   };
+
+  function masterFields(kind) {
+    return MASTER[kind].fields.filter(function (f) { return f[0] !== '税区分' || taxOn(); });
+  }
 
   function renderMaster(kind) {
     var cfg = MASTER[kind];
@@ -1350,7 +1460,7 @@
     var cfg = MASTER[kind];
     var isNew = !rec || !rec[cfg.key];
     rec = rec || {};
-    var html = cfg.fields.map(function (f) {
+    var html = masterFields(kind).map(function (f) {
       var name = f[0], type = f[1], v = rec[name] === undefined ? '' : rec[name];
       var input;
       if (type === 'select') {
@@ -1364,7 +1474,7 @@
           (name === cfg.key && !isNew ? ' readonly' : '') +
           ' value="' + esc(v) + '">';
       }
-      return '<label>' + esc(name) + input + '</label>';
+      return '<label>' + esc(name) + (f[3] ? '（' + esc(f[3]) + '）' : '') + input + '</label>';
     }).join('');
     var m = openModal(cfg.title + (isNew ? 'を追加' : 'を編集'), html, function () {
       var o = {};
@@ -1398,7 +1508,7 @@
 
   function openImport(kind) {
     var cfg = MASTER[kind];
-    var cols = cfg.fields.map(function (f) { return f[0]; }).join('、');
+    var cols = masterFields(kind).map(function (f) { return f[0]; }).join('、');
     var m = openModal(cfg.title + 'の一括取り込み',
       '<p class="muted">Excelで表を選択してコピーし、下に貼り付けてください。1行目は見出しで、次の名前の列が取り込まれます：<br>' + esc(cols) +
       '<br>同じ' + esc(cfg.key) + 'の行は上書きされます。' + esc(cfg.key) + 'が空欄の行は自動採番で追加されます。</p>' +
