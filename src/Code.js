@@ -29,7 +29,7 @@ var SHEETS = {
   customers: {
     name: '顧客マスタ',
     key: '顧客コード',
-    headers: ['顧客コード', '顧客名', '敬称', '既定件名', '郵便番号', '住所1', '住所2', '部署', '担当者', '電話', 'FAX', 'メール', '締日', '支払条件', '備考', '有効']
+    headers: ['顧客コード', '顧客名', '敬称', '既定件名', '郵便番号', '住所1', '住所2', '部署', '担当者', '電話', 'FAX', 'メール', '締日', '支払条件', '備考', '有効', '税区分']
   },
   items: {
     name: '品目マスタ',
@@ -43,9 +43,13 @@ var SHEETS = {
   },
   lines: {
     name: '請求明細',
-    headers: ['請求番号', '行', '日付', '品目コード', '品名', '規格', '数量', '単位', '単価', '金額', '税率', '備考']
+    headers: ['請求番号', '行', '日付', '品目コード', '品名', '規格', '数量', '単位', '単価', '金額', '税率', '備考', '税区分']
   }
 };
+
+// 税区分：単価・金額が税抜か税込か。空欄（以前からの顧客・明細）は税抜として扱う
+var TAX_EXCL = '税抜';
+var TAX_INCL = '税込';
 
 var DEFAULT_SETTINGS = [
   ['会社名', '', '請求書の発行元として表紙に表示'],
@@ -146,6 +150,12 @@ function ensureSheet_(ss, def) {
   sh.setFrozenRows(1);
   sh.getRange(1, 1, 1, cur.length).setFontWeight('bold').setBackground('#e8f4ea');
   return sh;
+}
+
+/** 見出しが足りないときだけ、右端に列を追加する（setup をやり直さなくても新しい項目を保存できるように） */
+function ensureColumns_(def) {
+  var cur = headers_(sheet_(def));
+  if (def.headers.some(function (h) { return cur.indexOf(h) < 0; })) ensureSheet_(getSs_(), def);
 }
 
 function getSs_() {
@@ -449,8 +459,19 @@ function apiBootstrap_() {
     settings: getSettingsMap_(),
     customers: readAll_(SHEETS.customers),
     items: readAll_(SHEETS.items),
-    dataUrl: getSs_().getUrl()
+    dataUrl: getSs_().getUrl(),
+    features: { taxIncl: printSupportsTaxIncl_() }
   };
+}
+
+/**
+ * 税込入力を画面に出してよいか。Print.html の貼り替えを忘れたまま使うと、
+ * 税込の金額が「税抜」と印刷されてしまうため、対応版の Print.html があるときだけ有効にする。
+ */
+function printSupportsTaxIncl_() {
+  try {
+    return HtmlService.createTemplateFromFile('Print').getRawContent().indexOf('calc.mode') >= 0;
+  } catch (err) { return false; }
 }
 
 // ===== 顧客マスタ・品目マスタ =====
@@ -469,9 +490,20 @@ function apiSaveMaster_(kind, obj) {
       throw new Error('顧客名を入力してください。');
     }
     if (obj['有効'] === undefined || obj['有効'] === '') obj['有効'] = '有効';
+    if (kind === 'customers') prepareCustomerTax_(obj, readAll_(def));
     upsert_(def, obj);
     return readAll_(def);
   });
+}
+
+/** 顧客の税区分：項目ごと送られてこないとき（古い画面・列のない貼り付け）は登録済みの値を残す */
+function prepareCustomerTax_(obj, existing) {
+  if (obj['税区分'] === undefined) {
+    var old = existing.filter(function (r) { return String(r['顧客コード']) === String(obj['顧客コード']); })[0];
+    obj['税区分'] = (old && old['税区分']) || '';
+  }
+  if (obj['税区分'] !== '') obj['税区分'] = taxClass_(obj['税区分']);
+  if (obj['税区分'] === TAX_INCL) ensureColumns_(SHEETS.customers);
 }
 
 function apiDeleteMaster_(kind, key) {
@@ -540,7 +572,7 @@ function readLines_(no) {
 
 /**
  * 請求書の保存（新規・更新）。
- * inv: { 請求番号?, 請求日, 顧客コード, 件名, 支払期限, 状況, 備考, lines:[{日付,品目コード,品名,規格,数量,単位,単価,税率,備考}] }
+ * inv: { 請求番号?, 請求日, 顧客コード, 件名, 支払期限, 状況, 備考, lines:[{日付,品目コード,品名,規格,数量,単位,単価,税率,税区分,備考}] }
  */
 function apiSaveInvoice_(inv) {
   return withLock_(function () {
@@ -562,7 +594,12 @@ function apiSaveInvoice_(inv) {
     var lines = (inv.lines || []).filter(function (l) {
       return String(l['品名'] || '').trim() !== '' || toNum_(l['金額']) !== 0 || toNum_(l['単価']) !== 0;
     });
+    // 税区分を知らない古い画面から保存すると、税込の明細が税抜に変わってしまうので止める
+    if (old && lines.some(function (l) { return l['税区分'] === undefined; }) && readLines_(inv['請求番号']).some(isIncl_)) {
+      throw new Error('画面が古いため保存できません。ページを再読み込みしてから、もう一度入力してください。');
+    }
     var calc = calcTotals_(lines, settings);
+    if (calc.lines.some(isIncl_)) ensureColumns_(SHEETS.lines);
 
     if (isNew) inv['請求番号'] = nextInvoiceNo_(inv['請求日'], settings);
     var now = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
@@ -618,10 +655,27 @@ function writeLines_(no, lines) {
   sh.getRange(start, 1, rows.length, head.length).setValues(rows);
 }
 
-/** 金額・消費税の計算（適格請求書：税率ごとに合計して1回だけ端数処理） */
+function taxClass_(v) { return String(v || '').trim() === TAX_INCL ? TAX_INCL : TAX_EXCL; }
+function isIncl_(l) { return taxClass_(l['税区分']) === TAX_INCL; }
+
+/** 税抜金額を税込に換算（円未満四捨五入。値引きなどのマイナスも同じ幅で丸める） */
+function toIncl_(amount, rate) {
+  var v = Math.round(Math.abs(amount) * (100 + rate) / 100);
+  return amount < 0 ? -v : v;
+}
+
+/**
+ * 金額・消費税の計算（適格請求書：税率ごとに合計して1回だけ端数処理）
+ * - 税抜の行だけ：税抜合計 × 税率 で消費税を計算する（mode: 'excl'）
+ * - 税込の行がある：税抜の行を税込に換算して全行を税込にそろえ、税率ごとの税込合計から
+ *   消費税を逆算する。請求金額は税込合計のまま（mode: 全行税込 'incl'／混在 'mixed'）
+ * 画面側（Index.html の calcTotals）と同じ計算にすること。
+ */
 function calcTotals_(lines, settings) {
   var defRate = toNum_(settings['標準税率'] || 10);
   var byRate = {};
+  var inclCount = lines.filter(isIncl_).length;
+  var mode = !inclCount ? 'excl' : inclCount === lines.length ? 'incl' : 'mixed';
   var out = lines.map(function (l) {
     var qty = toNum_(l['数量']);
     var price = toNum_(l['単価']);
@@ -630,7 +684,8 @@ function calcTotals_(lines, settings) {
     var amount = (String(l['数量']).trim() === '' && String(l['単価']).trim() === '')
       ? toNum_(l['金額'])
       : Math.round(qty * price);
-    byRate[rate] = (byRate[rate] || 0) + amount;
+    var incl = isIncl_(l) ? amount : toIncl_(amount, rate);
+    byRate[rate] = (byRate[rate] || 0) + (mode === 'excl' ? amount : incl);
     return {
       '日付': l['日付'] || '',
       '品目コード': l['品目コード'] || '',
@@ -641,18 +696,21 @@ function calcTotals_(lines, settings) {
       '単価': l['単価'] === '' ? '' : price,
       '金額': amount,
       '税率': rate,
-      '備考': l['備考'] || ''
+      '備考': l['備考'] || '',
+      '税区分': taxClass_(l['税区分']),
+      '税込金額': incl
     };
   });
   var subtotal = 0, tax = 0, breakdown = [];
   Object.keys(byRate).sort(function (a, b) { return b - a; }).forEach(function (r) {
-    var base = byRate[r];
-    var t = roundTax_(base * toNum_(r) / 100, settings['端数処理']);
+    var rate = toNum_(r), sum = byRate[r];
+    var t = roundTax_(mode === 'excl' ? sum * rate / 100 : sum * rate / (100 + rate), settings['端数処理']);
+    var base = mode === 'excl' ? sum : sum - t;
     subtotal += base;
     tax += t;
-    breakdown.push({ rate: toNum_(r), base: base, tax: t });
+    breakdown.push({ rate: rate, base: base, tax: t, incl: base + t });
   });
-  return { lines: out, subtotal: subtotal, tax: tax, total: subtotal + tax, breakdown: breakdown };
+  return { mode: mode, lines: out, subtotal: subtotal, tax: tax, total: subtotal + tax, breakdown: breakdown };
 }
 
 function roundTax_(v, mode) {
@@ -711,7 +769,7 @@ function apiCopyInvoice_(no) {
     lines: src.lines.map(function (l) {
       return {
         '日付': '', '品目コード': l['品目コード'], '品名': l['品名'], '規格': l['規格'],
-        '数量': l['数量'], '単位': l['単位'], '単価': l['単価'], '金額': l['金額'], '税率': l['税率'], '備考': l['備考']
+        '数量': l['数量'], '単位': l['単位'], '単価': l['単価'], '金額': l['金額'], '税率': l['税率'], '備考': l['備考'], '税区分': taxClass_(l['税区分'])
       };
     })
   };
@@ -935,15 +993,20 @@ function apiExportLines_(filter) {
   var byNo = {};
   lines.forEach(function (l) { (byNo[String(l['請求番号'])] = byNo[String(l['請求番号'])] || []).push(l); });
   var rows = [];
+  var settings = getSettingsMap_();
   invs.forEach(function (inv) {
     var ls = (byNo[String(inv['請求番号'])] || []).sort(function (a, b) { return toNum_(a['行']) - toNum_(b['行']); });
-    ls.forEach(function (l) {
+    // 税込の行がある請求書は、請求金額のもとになった税込金額（換算後）も出す
+    var calc = calcTotals_(ls, settings);
+    ls.forEach(function (l, i) {
       rows.push({
         '請求番号': inv['請求番号'], '請求日': inv['請求日'], '状況': inv['状況'],
         '顧客コード': inv['顧客コード'], '顧客名': inv['顧客名'], '件名': inv['件名'],
         '行': toNum_(l['行']), '品目コード': l['品目コード'], '品名': l['品名'],
         '数量': l['数量'] === '' ? '' : toNum_(l['数量']), '単価': l['単価'] === '' ? '' : toNum_(l['単価']),
-        '金額（税抜）': toNum_(l['金額']), '税率(%)': l['税率'] === '' ? '' : toNum_(l['税率']), '摘要': l['備考']
+        '税区分': taxClass_(l['税区分']),
+        '金額（税抜）': isIncl_(l) ? '' : toNum_(l['金額']),
+        '金額（税込）': calc.mode === 'excl' ? '' : calc.lines[i]['税込金額'], '税率(%)': l['税率'] === '' ? '' : toNum_(l['税率']), '摘要': l['備考']
       });
     });
   });
@@ -1002,6 +1065,7 @@ function apiImportMaster_(kind, rows) {
       }
       if (kind === 'items') o['単価'] = toNum_(o['単価']);
       if (!o['有効']) o['有効'] = '有効';
+      if (kind === 'customers') prepareCustomerTax_(o, existing);
       upsert_(def, o);
       byName[nameKey_(kind, o)] = o[def.key];
       count++;
